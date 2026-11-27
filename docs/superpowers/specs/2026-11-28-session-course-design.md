@@ -394,3 +394,44 @@ getActiveMessages → getEvents(id, EventFilter.all()) → compact → delete`�
 | ChatClient Integration | 5 | What the advisors do、Setup、Context keys（会话 id 一个） | Tool-call integrity、Streaming |
 | JDBC Repository | boot-demo 示例 4 | — | — |
 | Extension Points | 8 | Your own event types、State as the newest event | Advisors around、Decorating、A store of your own |
+
+## 附录 B 取证程序与实测输出
+
+程序：[`dev/session-memory-evidence/SessionCourseEvidence.java`](../../../dev/session-memory-evidence/SessionCourseEvidence.java)，
+不属于任何模块的构建，复跑命令写在类注释里；只用 `SessionService`，不联网、不需要 key。2026-11-28 实测（节选）：
+
+```
+session.id=alice-1 createdAt=2026-11-27T17:15:49.933091Z expiresAt=2027-01-26T17:15:49.933091Z metadata={principalName=alice}
+日志条数=8 类型序列=[USER, ASSISTANT, USER, ASSISTANT, TOOL, ASSISTANT, USER, ASSISTANT]
+#4 hasToolCalls=true type=MESSAGE isTurnStart=false
+#5 getText=                       （ToolResponseMessage.getText() 是空串，内容在 getResponses() 里）
+isTurnStart 序列=[▶, ·, ▶, ·, ·, ·, ▶, ·]
+getActiveMessages 条数=8 视图 id 与日志相同=true
+第二次 create → SessionAlreadyExistsException: Session already exists: alice-1
+findOrCreate(alice-1).createdAt 与原会话相同=true principalName 仍为=alice
+findByMetadata(alice)=[alice-1] findByMetadata(bob)=[bob-1] findByMetadata(nobody)=0
+bob.expiresAt 距 createdAt 的天数=60
+all()=8 active()=8
+lastN(4) → 6 条：[3, 4, 5, 6, 7, 8]
+lastN(3) → 6 条：[3, 4, 5, 6, 7, 8]
+lastN(2) → 2 条：[7, 8]
+lastN(1) → 2 条：[7, 8]
+messageTypes(USER)=3 条：[1, 3, 7]
+eventTypes(MESSAGE)=8 再读 all()=8
+merge: lastN(4).merge(active()) → window=Last[n=4] activeView=true eventTypes=[MESSAGE]
+compact(TurnCountTrigger(1), lastTurns(1))：isUnchanged=false covered=6 preserved=2 pinned=0
+boundary.preservedEventIds 位置=[7, 8] coveredEventCount=6 tokensEstimatedSaved=105 strategy=window
+边界 payload 原始键=[strategy, coveredEventCount, preservedEventIds, tokensEstimatedSaved, summaryEventIds, pinnedEventIds]
+compact 后 active()=[7, 8]
+PROGRESS 条数=1 type=DEMO.PROGRESS hasMessage=false isTurnStart=false payload={percent=20, step=research} percent 的类型=Integer
+active() 条数=2（3 条日志里只有 2 条 MESSAGE）
+version=3 / A appendEvents(v)=true / B appendEvents(同 v)=false / version 之后=4 / CLAIM 条数=1 owner=worker-A
+EventType.of("demo.progress") → IllegalArgumentException: Event type name 'demo.progress' must match [A-Z][A-Z0-9_.]*
+appendMessage(SystemMessage) → IllegalArgumentException: Storing a SystemMessage in session 'carol-1' is disabled. System prompts are configuration: ...
+allowSystemMessages(true)：日志 2 条，类型=[SYSTEM, SYSTEM]
+appendMessage(不存在的会话) → IllegalArgumentException: Session not found: no-such-session
+```
+
+两条设计稿据此修正的事实：① `ToolResponseMessage.getText()` 是空串，渲染工具结果必须读 `getResponses()`（现有
+`describeEvent` 已如此）；② `CompactionBoundary` 的 record 访问器是 `coveredEventCount()` / `tokensEstimatedSaved()` /
+`strategy()`，第 6 课直接用 `CompactionBoundary.from(边界事件)`，不自己解析 payload。
