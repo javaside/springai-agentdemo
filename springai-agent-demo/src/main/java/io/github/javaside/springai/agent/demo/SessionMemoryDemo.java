@@ -2,18 +2,13 @@ package io.github.javaside.springai.agent.demo;
 
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
-import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.session.EventFilter;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.SessionService;
 import org.springframework.ai.session.advisor.SessionAdvisors;
 
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * 示例 3：会话记忆（Session Memory）—— 会话是一份只追加的事件日志。
@@ -35,11 +30,6 @@ public class SessionMemoryDemo implements Demo {
     static final String FIRST_QUESTION = "我最喜欢的编程语言是 Java，请记住。";
 
     static final String SECOND_QUESTION = "我刚才说我最喜欢的编程语言是什么？";
-
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
-
-    /** 正文最多显示这么多字符：真机上模型的回答动辄几段，日志里一条事件要仍然占一行。 */
-    private static final int MAX_TEXT = 60;
 
     private final ChatClient chatClient;
 
@@ -83,7 +73,7 @@ public class SessionMemoryDemo implements Demo {
 
     private static void printEvents(List<SessionEvent> events, ZoneId zone) {
         for (int i = 0; i < events.size(); i++) {
-            System.out.println("  " + describeEvent(i + 1, events.get(i), zone));
+            System.out.println("  " + SessionDemoSupport.describeEvent(i + 1, events.get(i), zone));
         }
     }
 
@@ -96,44 +86,6 @@ public class SessionMemoryDemo implements Demo {
         String secondAnswer = SessionDemoSupport.ask(chatClient, sessionAdvisors, sessionId, SECOND_QUESTION);
         return new TwoTurnRun(firstAnswer, secondAnswer, historyBeforeSecondTurn,
                 sessions.getEvents(sessionId, EventFilter.all()));
-    }
-
-    /** 把一条事件渲染成日志里的一行：序号、角色、id 前 8 位、时间、正文。 */
-    static String describeEvent(int index, SessionEvent event, ZoneId zone) {
-        String time = TIME.format(event.getTimestamp().atZone(zone));
-        String id = event.getId().length() > 8 ? event.getId().substring(0, 8) : event.getId();
-        if (!event.hasMessage()) {
-            // 压缩边界这类事件不带消息：对它调 getMessage() / getMessageType() 会抛 IllegalStateException
-            return String.format("#%d  %-9s  %-8s  %s", index, event.getType(), id, time);
-        }
-        return String.format("#%d  %-9s  %-8s  %s  %s", index, event.getMessageType().getValue(), id, time,
-                body(event));
-    }
-
-    private static String body(SessionEvent event) {
-        Message message = event.getMessage();
-        // 助手「请求调用工具」的消息：正文通常为空，真正的内容在工具调用里
-        if (message instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
-            return assistant.getToolCalls().stream()
-                    .map(call -> "🔧 " + call.name() + "(" + call.arguments() + ")")
-                    .collect(Collectors.joining(" "));
-        }
-        // 工具「返回结果」的消息：内容在各条返回里
-        if (message instanceof ToolResponseMessage toolResult) {
-            String data = clean(toolResult.getResponses().stream()
-                    .map(ToolResponseMessage.ToolResponse::responseData)
-                    .collect(Collectors.joining(" ")));
-            return data.length() > 40 ? data.substring(0, 40) + "…" : data;
-        }
-        return truncate(clean(message.getText()));
-    }
-
-    private static String clean(String s) {
-        return s == null ? "" : s.replaceAll("\\s+", " ").trim();
-    }
-
-    private static String truncate(String s) {
-        return s.length() > MAX_TEXT ? s.substring(0, MAX_TEXT) + "…" : s;
     }
 
     /** 两轮对话的过程数据：两轮的回答、第 2 轮发出前活跃视图里的事件、两轮后的整份日志。 */

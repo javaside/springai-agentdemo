@@ -154,7 +154,7 @@ public class SessionCompactionDemo implements Demo {
             SessionEvent event = log.get(i);
             boolean inView = viewIds.contains(event.getId());
             StringBuilder line = new StringBuilder("  ").append(inView ? "✓" : "✗").append(' ')
-                    .append(SessionMemoryDemo.describeEvent(i + 1, event, zone));
+                    .append(SessionDemoSupport.describeEvent(i + 1, event, zone));
             if (event.getType().equals(EventType.COMPACTION)) {
                 line.append("  ← 压缩边界：只追加这一条，上面任何一条都没被改写");
             }

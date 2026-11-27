@@ -43,9 +43,9 @@ class SessionMemoryDemoTest {
                 .timestamp(Instant.parse("2026-11-25T02:12:40.000Z")).type(EventType.COMPACTION).payload(Map.of()).build();
 
         assertEquals("#1  user       3f2a9c41  10:12:33.120  我最喜欢的编程语言是 Java，请记住。",
-                SessionMemoryDemo.describeEvent(1, user, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(1, user, ZoneId.of("Asia/Shanghai")));
         assertEquals("#9  COMPACTION  3f2a9c41  10:12:40.000",
-                SessionMemoryDemo.describeEvent(9, boundary, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(9, boundary, ZoneId.of("Asia/Shanghai")));
     }
 
     @Test
@@ -59,8 +59,8 @@ class SessionMemoryDemoTest {
                 .message(UserMessage.builder().text("x".repeat(80)).build()).build();
 
         assertEquals("#1  assistant  3f2a9c41  10:12:33.120  好的，已记住。 我会在本次对话中记得。",
-                SessionMemoryDemo.describeEvent(1, multiLine, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(1, multiLine, ZoneId.of("Asia/Shanghai")));
         assertEquals("#2  user       3f2a9c41  10:12:33.120  " + "x".repeat(60) + "…",
-                SessionMemoryDemo.describeEvent(2, longText, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(2, longText, ZoneId.of("Asia/Shanghai")));
     }
 }
