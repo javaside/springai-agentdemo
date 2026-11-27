@@ -35,6 +35,22 @@ class SessionMemoryDemoTest {
     }
 
     @Test
+    void systemPromptIsSentOnEveryRequestButNeverStoredInTheLog() {
+        // 共享 ChatClient 带 defaultSystem（同 AgentDemoApplication.buildChatClient）：系统提示词是配置，每次请求从代码给
+        ScriptedChatModel model = new ScriptedChatModel(
+                p -> ScriptedChatModel.text("回声：" + ScriptedChatModel.lastUserText(p)));
+        ChatClient client = ChatClient.builder(model).defaultSystem("你是一个中文 AI 助手。").build();
+
+        SessionMemoryDemo.TwoTurnRun run = SessionMemoryDemo.runTwoTurns(client, SessionDemoSupport.newSessions(), "user-1");
+
+        // 每次请求模型都收到系统消息，且在最前；日志里却一条 SYSTEM 事件都没有
+        assertEquals(List.of(List.of("SYSTEM", "USER"), List.of("SYSTEM", "USER", "ASSISTANT", "USER")),
+                model.promptTypeSequences());
+        assertEquals(List.of(MessageType.USER, MessageType.ASSISTANT, MessageType.USER, MessageType.ASSISTANT),
+                run.log().stream().map(SessionEvent::getMessageType).toList());
+    }
+
+    @Test
     void describeEventShowsIndexRoleIdTimeAndText() {
         SessionEvent user = SessionEvent.builder().id("3f2a9c41").sessionId("user-1")
                 .timestamp(Instant.parse("2026-11-25T02:12:33.120Z"))
@@ -43,9 +59,9 @@ class SessionMemoryDemoTest {
                 .timestamp(Instant.parse("2026-11-25T02:12:40.000Z")).type(EventType.COMPACTION).payload(Map.of()).build();
 
         assertEquals("#1  user       3f2a9c41  10:12:33.120  我最喜欢的编程语言是 Java，请记住。",
-                SessionMemoryDemo.describeEvent(1, user, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(1, user, ZoneId.of("Asia/Shanghai")));
         assertEquals("#9  COMPACTION  3f2a9c41  10:12:40.000",
-                SessionMemoryDemo.describeEvent(9, boundary, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(9, boundary, ZoneId.of("Asia/Shanghai")));
     }
 
     @Test
@@ -59,8 +75,8 @@ class SessionMemoryDemoTest {
                 .message(UserMessage.builder().text("x".repeat(80)).build()).build();
 
         assertEquals("#1  assistant  3f2a9c41  10:12:33.120  好的，已记住。 我会在本次对话中记得。",
-                SessionMemoryDemo.describeEvent(1, multiLine, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(1, multiLine, ZoneId.of("Asia/Shanghai")));
         assertEquals("#2  user       3f2a9c41  10:12:33.120  " + "x".repeat(60) + "…",
-                SessionMemoryDemo.describeEvent(2, longText, ZoneId.of("Asia/Shanghai")));
+                SessionDemoSupport.describeEvent(2, longText, ZoneId.of("Asia/Shanghai")));
     }
 }

@@ -3,7 +3,10 @@ package io.github.javaside.springai.agent;
 import io.github.javaside.springai.agent.demo.ChatMemoryDemo;
 import io.github.javaside.springai.agent.demo.Demo;
 import io.github.javaside.springai.agent.demo.MultiStepAgentDemo;
+import io.github.javaside.springai.agent.demo.SessionBasicsDemo;
 import io.github.javaside.springai.agent.demo.SessionCompactionDemo;
+import io.github.javaside.springai.agent.demo.SessionCustomEventDemo;
+import io.github.javaside.springai.agent.demo.SessionEventFilterDemo;
 import io.github.javaside.springai.agent.demo.SessionMemoryDemo;
 import io.github.javaside.springai.agent.demo.SessionRecallDemo;
 import io.github.javaside.springai.agent.demo.SkillToolDemo;
@@ -59,14 +62,19 @@ public class AgentDemoApplication {
                 .build();
     }
 
-    /** 全部示例，按菜单顺序排列（与各自的 {@code order()} 一致）。 */
+    /**
+     * 全部示例，按菜单顺序排列（与各自的 {@code order()} 一致）。示例 3 / 4 / 8 是不调模型的会话课，无参构造。
+     */
     static List<Demo> demos(ChatClient chatClient) {
         return List.of(
                 new ToolCallingDemo(chatClient),
                 new ChatMemoryDemo(chatClient),
+                new SessionBasicsDemo(),
+                new SessionEventFilterDemo(),
                 new SessionMemoryDemo(chatClient),
                 new SessionCompactionDemo(chatClient),
                 new SessionRecallDemo(chatClient),
+                new SessionCustomEventDemo(),
                 new MultiStepAgentDemo(chatClient),
                 new ToolMemoryAdvisorDemo(chatClient),
                 new ToolSearchDemo(chatClient),

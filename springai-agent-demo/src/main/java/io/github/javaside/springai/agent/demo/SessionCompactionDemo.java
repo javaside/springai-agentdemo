@@ -8,6 +8,7 @@ import org.springframework.ai.session.EventType;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.SessionService;
 import org.springframework.ai.session.advisor.SessionAdvisors;
+import org.springframework.ai.session.compaction.CompactionBoundary;
 import org.springframework.ai.session.compaction.TurnCountTrigger;
 import org.springframework.ai.session.compaction.WindowCompactionStrategy;
 
@@ -18,7 +19,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 示例 4：会话压缩——日志与视图。
+ * 示例 6：会话压缩——日志与视图。
  *
  * <p>会话是只追加的事件日志，聊得越久日志越长，而模型的上下文窗口有限。Session 的做法不是删旧消息，而是
  * <b>压缩</b>：一轮结束后，如果视图里的回合数超过阈值（{@link TurnCountTrigger}），就按策略
@@ -64,7 +65,7 @@ public class SessionCompactionDemo implements Demo {
 
     @Override
     public int order() {
-        return 4;
+        return 6;
     }
 
     @Override
@@ -85,7 +86,7 @@ public class SessionCompactionDemo implements Demo {
 
         List<SessionEvent> log = sessions.getEvents(sessionId, EventFilter.all());
         List<SessionEvent> view = sessions.getEvents(sessionId, EventFilter.active());
-        System.out.println("\n事件日志（" + log.size() + " 条，只增不减）——✓ 还在视图里，✗ 已被压缩覆盖：");
+        System.out.println("\n事件日志（" + log.size() + " 条，只增不减）——✓ 还在视图里，✗ 已被压缩覆盖，⊥ 压缩边界（本身不属于视图）：");
         renderLog(log, view, zone).forEach(System.out::println);
 
         System.out.println("\n第二幕：另一段会话，第 2 轮调用工具。视图超过 1 个回合就压缩，只留最近 1 个回合。\n");
@@ -146,20 +147,30 @@ public class SessionCompactionDemo implements Demo {
                 sessions.getEvents(sessionId, EventFilter.active()));
     }
 
-    /** 把整份日志渲染成一行一条：✓ 还在视图里，✗ 已被压缩覆盖；边界那一行单独说明。 */
+    /**
+     * 把整份日志渲染成一行一条：✓ 还在视图里，✗ 已被压缩覆盖，⊥ 压缩边界本身（它不属于视图，也不算「被覆盖」）。
+     * 边界那一行顺便把它点名的保留事件与覆盖条数写出来：视图是按 id 点名的，不是按位置切的。
+     */
     static List<String> renderLog(List<SessionEvent> log, List<SessionEvent> view, ZoneId zone) {
         Set<String> viewIds = view.stream().map(SessionEvent::getId).collect(Collectors.toSet());
         List<String> lines = new ArrayList<>();
         for (int i = 0; i < log.size(); i++) {
             SessionEvent event = log.get(i);
+            boolean boundary = event.getType().equals(EventType.COMPACTION);
             boolean inView = viewIds.contains(event.getId());
-            StringBuilder line = new StringBuilder("  ").append(inView ? "✓" : "✗").append(' ')
-                    .append(SessionMemoryDemo.describeEvent(i + 1, event, zone));
-            if (event.getType().equals(EventType.COMPACTION)) {
-                line.append("  ← 压缩边界：只追加这一条，上面任何一条都没被改写");
+            StringBuilder line = new StringBuilder("  ").append(boundary ? "⊥" : inView ? "✓" : "✗").append(' ')
+                    .append(SessionDemoSupport.describeEvent(i + 1, event, zone));
+            if (boundary) {
+                CompactionBoundary named = CompactionBoundary.from(event);
+                List<SessionEvent> preserved = log.stream()
+                        .filter(e -> named.preservedEventIds().contains(e.getId()))
+                        .toList();
+                line.append("  ← 压缩边界：点名保留 ").append(SessionDemoSupport.positions(log, preserved))
+                        .append("，覆盖 ").append(named.coveredEventCount())
+                        .append(" 条；只追加这一条，上面任何一条都没被改写");
             }
             else if (!inView) {
-                line.append("  ← 已被压缩覆盖：仍在日志里，可召回（见示例 5）");
+                line.append("  ← 已被压缩覆盖：仍在日志里，可召回（见示例 7）");
             }
             lines.add(line.toString());
         }

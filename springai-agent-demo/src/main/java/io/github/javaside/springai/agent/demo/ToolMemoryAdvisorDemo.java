@@ -14,7 +14,7 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 import java.util.List;
 
 /**
- * 示例 7：ToolCallingAdvisor + MessageChatMemoryAdvisor，以及「两者顺序」的意义（ChatMemory，已弃用）。
+ * 示例 10：ToolCallingAdvisor + MessageChatMemoryAdvisor，以及「两者顺序」的意义（ChatMemory，已弃用）。
  *
  * <p>背景知识（Spring AI 2.0 的变化）：
  * <ul>
@@ -44,7 +44,7 @@ import java.util.List;
  *
  * <p><b>已弃用，且结论只对 ChatMemory 成立</b>：{@link MessageChatMemoryAdvisor} 在 2.1.0 已标弃用（3.0 移除）。
  * 它的继任者 {@code SessionMemoryAdvisor} 默认就在工具循环<b>内侧</b>，会话日志一定会记下工具调用与工具结果，
- * 「模型看到什么」改由视图（{@code EventFilter} / 压缩）控制，不再靠 advisor 的先后——见示例 4。
+ * 「模型看到什么」改由视图（{@code EventFilter} / 压缩）控制，不再靠 advisor 的先后——见示例 6。
  */
 public class ToolMemoryAdvisorDemo implements Demo {
 
@@ -61,7 +61,7 @@ public class ToolMemoryAdvisorDemo implements Demo {
 
     @Override
     public int order() {
-        return 7;
+        return 10;
     }
 
     @Override

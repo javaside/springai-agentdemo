@@ -31,6 +31,9 @@ public final class ScriptedChatModel implements ChatModel {
     /** 每次被调用时收到的消息条数，按调用先后。 */
     private final List<Integer> promptSizes = new CopyOnWriteArrayList<>();
 
+    /** 每次被调用时收到的消息类型序列（如 [SYSTEM, USER]），按调用先后：用来断言 prompt 的内容而不只是条数。 */
+    private final List<List<String>> promptTypeSequences = new CopyOnWriteArrayList<>();
+
     private final Function<Prompt, ChatResponse> script;
 
     public ScriptedChatModel(Function<Prompt, ChatResponse> script) {
@@ -41,6 +44,10 @@ public final class ScriptedChatModel implements ChatModel {
         return List.copyOf(this.promptSizes);
     }
 
+    public List<List<String>> promptTypeSequences() {
+        return List.copyOf(this.promptTypeSequences);
+    }
+
     @Override
     public ChatOptions getOptions() {
         return ToolCallingChatOptions.builder().build();
@@ -49,6 +56,7 @@ public final class ScriptedChatModel implements ChatModel {
     @Override
     public ChatResponse call(Prompt prompt) {
         this.promptSizes.add(prompt.getInstructions().size());
+        this.promptTypeSequences.add(prompt.getInstructions().stream().map(m -> m.getMessageType().name()).toList());
         return this.script.apply(prompt);
     }
 

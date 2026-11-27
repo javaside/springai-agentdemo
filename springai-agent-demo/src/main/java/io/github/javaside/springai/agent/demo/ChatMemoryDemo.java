@@ -16,8 +16,8 @@ import org.springframework.ai.chat.memory.MessageWindowChatMemory;
  *
  * <p><b>已弃用</b>：Spring AI 2.1.0 起 {@link ChatMemory}、{@link MessageWindowChatMemory} 与
  * {@link MessageChatMemoryAdvisor} 都标了 {@code @Deprecated(forRemoval = true)}（3.0 移除），继任者是
- * <b>会话记忆（Session）</b>，见示例 3。本示例保留，是为了读得懂旧代码和网上资料里的 ChatMemory 写法，
- * 并和示例 3 并排对照：同一个两轮场景，两套 API 各自怎么接。
+ * <b>会话记忆（Session）</b>，第 3–7 课从零讲起。本示例保留，是为了读得懂旧代码和网上资料里的 ChatMemory 写法，
+ * 并和示例 5 并排对照：同一个两轮场景，两套 API 各自怎么接。
  */
 public class ChatMemoryDemo implements Demo {
 
