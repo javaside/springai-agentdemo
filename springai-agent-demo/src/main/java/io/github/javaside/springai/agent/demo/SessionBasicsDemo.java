@@ -135,7 +135,7 @@ public class SessionBasicsDemo implements Demo {
      * 这里手写一遍，是为了看清日志里到底存了什么——尤其是带工具调用的回合 2 有 4 条：
      * user → assistant（请求调用）→ tool（结果）→ assistant（最终回答）。
      */
-    private static void appendConversation(SessionService sessions, String sessionId) {
+    static void appendConversation(SessionService sessions, String sessionId) {
         // 回合 1：纯问答，2 条
         sessions.appendMessage(sessionId, UserMessage.builder().text("Spring AI 的 Session 是什么？").build());
         sessions.appendMessage(sessionId, AssistantMessage.builder().content("它是一份只追加的事件日志。").build());
