@@ -91,7 +91,10 @@ public class SessionBasicsDemo implements Demo {
         System.out.println("  findByMetadata(principalName, \"" + OTHER_PRINCIPAL + "\")   → "
                 + sessionIds(run.otherPrincipalSessions()) + "\n");
 
-        System.out.println("试一试：往会话里存一条 SystemMessage → IllegalArgumentException: " + run.systemMessageRejection());
+        // 异常文案很长（后半段是两种开启方式与文档链接），只给读者看第一句
+        String firstSentence = run.systemMessageRejection().substring(0, run.systemMessageRejection().indexOf(". ") + 1);
+        System.out.println("试一试：往会话里存一条 SystemMessage → IllegalArgumentException: " + firstSentence);
+        System.out.println("  （后半段是两种开启方式与文档链接）");
         System.out.println("  系统提示词是配置不是对话：每次请求从代码给（ChatClient 的 defaultSystem / .system），"
                 + "不进会话——示例 5 会看到它确实不在日志里。");
     }

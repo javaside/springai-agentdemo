@@ -24,6 +24,7 @@ import org.springframework.ai.session.tool.SessionRecallTools;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -75,25 +76,28 @@ public class SessionRecallDemo implements Demo {
     public void run() {
         SessionService sessions = SessionDemoSupport.newSessions();
         String sessionId = "demo-recall";
+        ZoneId zone = ZoneId.systemDefault();
 
-        System.out.println("前 " + SEED_TURNS + " 轮：第 1 轮记住暗号，其余闲聊（不注册工具）；视图超过 "
-                + MAX_TURNS + " 个回合就压缩、只留最近 " + KEEP_TURNS + " 个回合。");
-        System.out.println("第 " + (SEED_TURNS + 1) + " 轮问暗号，并注册会话搜索工具 conversation_search。\n");
+        System.out.println("前 " + SEED_TURNS + " 轮：第 1 轮记住暗号，其余闲聊（不注册工具）；视图超过 " + MAX_TURNS
+                + " 个回合就压缩、只留最近 " + KEEP_TURNS + " 个回合。\n");
+        SeededRun seeded = seed(this.chatClient, sessions, sessionId);
 
-        RecallRun run = seedAndRecall(this.chatClient, sessions, sessionId,
-                List.of(new RoundLoggingAdvisor(ToolCallingAdvisor.DEFAULT_ORDER + 100)));
-
-        System.out.println("第 4 轮压缩后：日志 " + run.logSizeBefore() + " 条 / 视图 " + run.viewSizeBefore()
+        System.out.println("第 4 轮压缩后：日志 " + seeded.logSizeBefore() + " 条 / 视图 " + seeded.viewSizeBefore()
                 + " 条——暗号那一轮已不在视图里。");
         System.out.println("先用代码直接搜整份日志：searchEvents(\"" + sessionId + "\", EventQuery.keyword(\"" + SECRET_KEYWORD
-                + "\")) → " + run.codeHits().size() + " 条：");
-        ZoneId zone = ZoneId.systemDefault();
-        for (int i = 0; i < run.codeHits().size(); i++) {
-            SessionEvent hit = run.codeHits().get(i);
-            System.out.println("  " + SessionDemoSupport.describeEvent(run.logAfter().indexOf(hit) + 1, hit, zone)
-                    + "  ← 在日志里，不在视图里");
+                + "\")) → " + seeded.codeHits().size() + " 条：");
+        List<SessionEvent> logBefore = sessions.getEvents(sessionId, EventFilter.all());
+        Set<String> viewIds = sessions.getEvents(sessionId, EventFilter.active()).stream()
+                .map(SessionEvent::getId).collect(Collectors.toSet());
+        for (SessionEvent hit : seeded.codeHits()) {
+            // 搜索覆盖整份日志：被压缩覆盖的能搜到，还在视图里的也能搜到（比如后面几轮闲聊又提到了暗号）
+            System.out.println("  " + SessionDemoSupport.describeEvent(logBefore.indexOf(hit) + 1, hit, zone)
+                    + (viewIds.contains(hit.getId()) ? "  ← 仍在视图里" : "  ← 在日志里，不在视图里"));
         }
-        System.out.println("\n再让模型自己来——第 5 轮问暗号，并注册会话搜索工具 conversation_search：\n");
+
+        System.out.println("\n再让模型自己来——第 " + (SEED_TURNS + 1) + " 轮问暗号，并注册会话搜索工具 conversation_search：\n");
+        RecallRun run = recall(this.chatClient, sessions, sessionId,
+                List.of(new RoundLoggingAdvisor(ToolCallingAdvisor.DEFAULT_ORDER + 100)));
 
         System.out.println("\n第 5 轮 问：" + RECALL_QUESTION);
         System.out.println("第 5 轮 答：" + run.answer() + "\n");
@@ -114,35 +118,38 @@ public class SessionRecallDemo implements Demo {
     }
 
     /**
-     * 在同一个会话上：前 4 轮不注册工具，第 5 轮注册会话搜索工具并问暗号。
-     *
-     * @param extraAdvisors 只并入召回那一问的 advisor 链（比如轮次日志）；前 4 轮不带，免得把轮次编号数进去
+     * 第一步：前 4 轮不注册工具（第 4 轮后触发压缩），然后用代码直接按关键词搜整份日志——不经过模型。
      */
-    static RecallRun seedAndRecall(ChatClient chatClient, SessionService sessions, String sessionId,
-            List<Advisor> extraAdvisors) {
+    static SeededRun seed(ChatClient chatClient, SessionService sessions, String sessionId) {
         List<Advisor> advisors = recallAdvisors(sessions);
         for (int i = 1; i <= SEED_TURNS; i++) {
             SessionDemoSupport.ask(chatClient, advisors, sessionId, i == 1 ? SECRET_TURN : SMALL_TALK.get(i - 2));
         }
-        int logSizeBefore = sessions.getEvents(sessionId, EventFilter.all()).size();
-        int viewSizeBefore = sessions.getEvents(sessionId, EventFilter.active()).size();
-        // 召回首先是 SessionService 的读 API：代码直接按关键词搜整份日志，不经过模型
-        List<SessionEvent> codeHits = sessions.searchEvents(sessionId, EventQuery.keyword(SECRET_KEYWORD));
-
-        List<Advisor> recallAdvisors = new ArrayList<>(extraAdvisors);
-        recallAdvisors.addAll(advisors);
-        String answer = SessionDemoSupport.ask(chatClient, recallAdvisors, sessionId, RECALL_QUESTION,
-                SessionRecallTools.builder(sessions).build());
-
-        return new RecallRun(logSizeBefore, viewSizeBefore, codeHits, answer,
-                sessions.getEvents(sessionId, EventFilter.all()), sessions.getEvents(sessionId, EventFilter.active()));
+        return new SeededRun(sessions.getEvents(sessionId, EventFilter.all()).size(),
+                sessions.getEvents(sessionId, EventFilter.active()).size(),
+                sessions.searchEvents(sessionId, EventQuery.keyword(SECRET_KEYWORD)));
     }
 
     /**
-     * 召回前后的过程数据：第 4 轮压缩后的日志 / 视图条数、代码直调搜索的命中、召回那一问的回答、召回后的整份日志与视图。
+     * 第二步：注册会话搜索工具问暗号，让模型自己搜。
+     *
+     * @param extraAdvisors 并入这一问的 advisor 链（比如轮次日志）；前 4 轮不带，免得把轮次编号数进去
      */
-    record RecallRun(int logSizeBefore, int viewSizeBefore, List<SessionEvent> codeHits, String answer,
-            List<SessionEvent> logAfter, List<SessionEvent> viewAfter) {
+    static RecallRun recall(ChatClient chatClient, SessionService sessions, String sessionId, List<Advisor> extraAdvisors) {
+        List<Advisor> recallAdvisors = new ArrayList<>(extraAdvisors);
+        recallAdvisors.addAll(recallAdvisors(sessions));
+        String answer = SessionDemoSupport.ask(chatClient, recallAdvisors, sessionId, RECALL_QUESTION,
+                SessionRecallTools.builder(sessions).build());
+        return new RecallRun(answer, sessions.getEvents(sessionId, EventFilter.all()),
+                sessions.getEvents(sessionId, EventFilter.active()));
+    }
+
+    /** 第一步的过程数据：第 4 轮压缩后的日志 / 视图条数、代码直调搜索的命中。 */
+    record SeededRun(int logSizeBefore, int viewSizeBefore, List<SessionEvent> codeHits) {
+    }
+
+    /** 第二步的过程数据：召回那一问的回答、召回后的整份日志与视图。 */
+    record RecallRun(String answer, List<SessionEvent> logAfter, List<SessionEvent> viewAfter) {
     }
 
     /**
