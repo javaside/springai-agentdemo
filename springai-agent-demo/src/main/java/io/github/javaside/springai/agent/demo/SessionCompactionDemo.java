@@ -19,7 +19,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 示例 4：会话压缩——日志与视图。
+ * 示例 6：会话压缩——日志与视图。
  *
  * <p>会话是只追加的事件日志，聊得越久日志越长，而模型的上下文窗口有限。Session 的做法不是删旧消息，而是
  * <b>压缩</b>：一轮结束后，如果视图里的回合数超过阈值（{@link TurnCountTrigger}），就按策略
@@ -65,7 +65,7 @@ public class SessionCompactionDemo implements Demo {
 
     @Override
     public int order() {
-        return 4;
+        return 6;
     }
 
     @Override

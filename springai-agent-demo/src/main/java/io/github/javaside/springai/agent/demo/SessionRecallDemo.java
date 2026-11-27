@@ -27,9 +27,9 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * 示例 5：会话召回——找回被压缩的内容。
+ * 示例 7：会话召回——找回被压缩的内容。
  *
- * <p>示例 4 的压缩让旧的回合离开视图，但它们仍在日志里。Spring AI 自带一个会话搜索工具
+ * <p>示例 6 的压缩让旧的回合离开视图，但它们仍在日志里。Spring AI 自带一个会话搜索工具
  * {@link SessionRecallTools}（工具名 {@code conversation_search}）：模型按关键词搜整份日志，把已经不在
  * 上下文里的内容找回来。搜索结果只是一段摘录，只进本轮对话；旧事件不会因此回到视图。
  *
@@ -44,7 +44,7 @@ public class SessionRecallDemo implements Demo {
 
     static final String RECALL_QUESTION = "我最早告诉你的项目暗号是什么？（上下文里没有的话，用会话搜索工具查）";
 
-    /** 压缩配置与示例 4 第一幕相同：视图超过 3 个回合就压缩，只留最近 2 个回合。 */
+    /** 压缩配置与示例 6 第一幕相同：视图超过 3 个回合就压缩，只留最近 2 个回合。 */
     private static final int MAX_TURNS = 3;
 
     private static final int KEEP_TURNS = 2;
@@ -68,7 +68,7 @@ public class SessionRecallDemo implements Demo {
 
     @Override
     public int order() {
-        return 5;
+        return 7;
     }
 
     @Override

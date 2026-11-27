@@ -11,7 +11,7 @@ import java.time.ZoneId;
 import java.util.List;
 
 /**
- * 示例 3：会话记忆（Session Memory）—— 把会话接进 ChatClient。
+ * 示例 5：会话记忆（Session Memory）—— 把会话接进 ChatClient。
  *
  * <p>示例 3 手工做的事——往会话里 {@code appendMessage}、读视图——在真实对话里由谁做？答案是 {@link SessionAdvisors}
  * 建好的两个 advisor，它们把 {@code ChatClient} 变成一个<b>无状态</b>的「驾驭者」（harness）：会话是状态，跑在会话上的
@@ -46,12 +46,12 @@ public class SessionMemoryDemo implements Demo {
 
     @Override
     public String title() {
-        return "会话记忆（Session Memory：事件日志）";
+        return "会话记忆：接入 ChatClient（SessionAdvisors）";
     }
 
     @Override
     public int order() {
-        return 3;
+        return 5;
     }
 
     @Override
