@@ -435,3 +435,57 @@ appendMessage(不存在的会话) → IllegalArgumentException: Session not foun
 两条设计稿据此修正的事实：① `ToolResponseMessage.getText()` 是空串，渲染工具结果必须读 `getResponses()`（现有
 `describeEvent` 已如此）；② `CompactionBoundary` 的 record 访问器是 `coveredEventCount()` / `tokensEstimatedSaved()` /
 `strategy()`，第 6 课直接用 `CompactionBoundary.from(边界事件)`，不自己解析 payload。
+
+## 实施记录
+
+分支 `feature/session-course`，按 `docs/superpowers/plans/2026-11-28-session-course.md` 的 Task 0–9 执行。提交依次为
+465504d4（设计稿与计划）、e498a6af（取证程序）、93d7d90b（第 3 课）、2dc4b7df（第 4 课）、125b4415（第 8 课）、
+be076c73（第 5 课观察点）、df5774bd（第 6 课）、b0d89803（第 7 课）、92d600c0（菜单重排）、c6822d3b（真机输出修正）、
+7a03a15f（README）。agent-demo 测试 36 例全绿（原 20 + 新增 16），都不需要 API key；整仓 `mvn -DskipTests package`
+BUILD SUCCESS（2026-11-28 最终一次）。
+
+### 真机输出（2026-11-28，DeepSeek）
+
+- 示例 3 / 4 / 8 不需要 key，输出原样贴进 README。示例 3 的 SystemMessage 拒绝文案只显示首句——全文四百多字符，
+  会淹没「系统提示词是配置」这个要点。
+- 示例 5：两轮后日志 4 条、无 SYSTEM 事件；脚本化模型记录到的 prompt 类型序列为 `[SYSTEM, USER]` /
+  `[SYSTEM, USER, ASSISTANT, USER]`，证明系统提示词每次都发、只是不存。
+- 示例 6：条数表 (2,2)(4,4)(6,6)(9,4)(11,6)；边界行「点名保留 #5 #6 #7 #8，覆盖 4 条」；第二幕「点名保留 #3 #4 #5 #6，覆盖 2 条」。
+- 示例 7：日志 / 视图 9/4 → 13/8；模型调用 `conversation_search({"query": "暗号, 项目, 代号", "match": "any"})` 后一次答出。
+  代码直调 `searchEvents("海棠")` 命中 2–5 条不等——**真机上后面几轮闲聊的回答也会提到『海棠』**（模型自己把暗号带进了闲聊），
+  所以命中数不固定、其中一部分仍在视图里；输出改为按 `EventFilter.active()` 现算标注「仍在视图里 / 不在视图里」。
+
+### 与设计的出入
+
+1. **第 8 课的日志条数**：§5.6 写「日志 10 条」，实际是进度事件夹在用户消息与回答之间（U P A × 3 = 9 条），认领后再 +1 = 10 条；
+   README 与输出按实际写。
+2. **第 7 课拆成 `seed` / `recall` 两步**：§5.5 只有一个 `seedAndRecall`。真机上轮次日志（在它内部打印）抢在「第 4 轮压缩后 /
+   先用代码搜」之前出现，拆开后 `run()` 按叙述顺序调用，测试同步改为两步断言。
+3. **第 7 课代码搜索命中的标注**：§5.5 一律标「在日志里，不在视图里」；真机上闲聊轮次也含关键词且仍在视图里，改为现算。
+4. **`describePayload` 用例的键**：`SessionEvent` 的 payload 是 `Map.copyOf(...)`，对 {step, percent} 的迭代序恰好是字典序，
+   用这两个键抓不到「不排序」的变异；改用 {task, phase, percent, step}（迭代序 ≠ 字典序）。
+5. **测试数**：新增 16 而不是计划里的 10——第 3 课 6 例（多一条「回合起点之前的事件自成一组」）、第 4 课 3、第 8 课 4
+   （多一条 `tryClaim` 单独可用）、第 5 课 +1、第 6 课 +1、`AgentDemoApplicationTest` +1。
+
+### TDD 与变异证据
+
+每个用例都先看到红（编译失败 = 目标类 / 方法不存在），再做变异确认断言有效：
+
+- 第 3 课：`splitTurns` 改按 `hasToolCalls` 切 → `expected: <[2, 4, 2]> but was: <[3, 5]>`（两条用例红）；`describeSession`
+  永远输出「永不」→ **首次变异没红**（用例只断言了前缀与 metadata），补上过期时间断言后再变异 →
+  `sessionCarriesIdentityAndOwnerNotMessages` 红。
+- 第 4 课：`describeWindow` 改用窗口下标 → `expected: <6 条：#3 #4 #5 #6 #7 #8> but was: <6 条：#1 #2 #3 #4 #5 #6>`；
+  `lastN(2)`→`lastN(3)` → id 列表不等。`lastN(4)`→`lastN(6)` 不会红（6 条原窗口恰好从回合起点开始）——库行为，计划已预见。
+- 第 8 课：`tryClaim` 改用 `appendEvent` → `expected: <false> but was: <true>`；`describePayload` 不排序 → 首次没红（出入 4），换键后红。
+- 第 5 课：红 = `promptTypeSequences` 不存在（把 `ScriptedChatModel` 的改动 stash 掉复现）。刻画库行为的用例首跑即绿，
+  用变异确认断言有效：`ChatClient` 去掉 `defaultSystem` → `expected: <[[SYSTEM, USER], …]> but was: <[[USER], [USER, ASSISTANT, USER]]>`。
+- 第 6 课：红 = 两条用例（前缀 `✗ #7` ≠ `⊥ #7`、边界行没有「点名保留」）。`coveredEventCount` 改成 `log.size() - preserved.size()` → 红。
+- 第 7 课：红 = `codeHits` 不存在；拆两步后再红 = `seed` / `recall` 不存在。首跑绿时发现用例自身写错（拿召回后的 3 条命中
+  比召回前的 2 条），修的是用例不是实现。
+- 菜单重排：红 = `[1..10] ≠ [1..13]`、`demos.get(9)` 标题不符。
+
+### 未做 / 留给后续
+
+- CI 的 JDK 17 一侧仍未本地验证（本机 JDK 21），合并后由 CI 裁定。
+- `-parameters` 是否开启仍留给用户；第 6 课 README 里的 `arg0` 说明照旧。
+- Extension Points 后三节（advisor 包在会话 advisor 外面、装饰 `SessionService`、自定义仓库）与 JDBC 页「实现一个仓库」只给了链接。
