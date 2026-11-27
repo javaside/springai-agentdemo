@@ -9,7 +9,6 @@ import org.springframework.ai.session.SessionService;
 
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * 示例 4：事件过滤——读日志、读视图、开窗口（对应官方文档 Session Memory → Event Filtering）。
@@ -93,9 +92,7 @@ public class SessionEventFilterDemo implements Demo {
 
     /** 「6 条：#3 #4 #5 #6 #7 #8」——序号是事件在整份日志里的位置，不是在窗口里的下标。 */
     static String describeWindow(List<SessionEvent> log, List<SessionEvent> window) {
-        return window.size() + " 条：" + window.stream()
-                .map(e -> "#" + (log.indexOf(e) + 1))
-                .collect(Collectors.joining(" "));
+        return window.size() + " 条：" + SessionDemoSupport.positions(log, window);
     }
 
     /** 七种读法的结果；{@code log} 与 {@code all} 是同一次读取。 */

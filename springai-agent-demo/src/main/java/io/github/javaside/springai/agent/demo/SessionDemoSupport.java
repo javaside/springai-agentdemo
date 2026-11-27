@@ -70,6 +70,11 @@ final class SessionDemoSupport {
                 body(event));
     }
 
+    /** 「#5 #6 #7 #8」：每条事件在整份日志里的序号（1 起），序号之间用一个空格分开。 */
+    static String positions(List<SessionEvent> log, List<SessionEvent> events) {
+        return events.stream().map(e -> "#" + (log.indexOf(e) + 1)).collect(Collectors.joining(" "));
+    }
+
     private static String body(SessionEvent event) {
         Message message = event.getMessage();
         // 助手「请求调用工具」的消息：正文通常为空，真正的内容在工具调用里

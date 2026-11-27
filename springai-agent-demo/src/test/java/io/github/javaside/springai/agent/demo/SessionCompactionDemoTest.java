@@ -102,11 +102,28 @@ class SessionCompactionDemoTest {
 
         List<String> lines = SessionCompactionDemo.renderLog(run.log(), run.view(), ZoneId.of("Asia/Shanghai"));
 
-        assertEquals(List.of("  ✗ #1", "  ✗ #2", "  ✓ #3", "  ✓ #4", "  ✓ #5", "  ✓ #6", "  ✗ #7"),
+        // ⊥ 是边界本身：它不属于视图，也不算「被覆盖」
+        assertEquals(List.of("  ✗ #1", "  ✗ #2", "  ✓ #3", "  ✓ #4", "  ✓ #5", "  ✓ #6", "  ⊥ #7"),
                 lines.stream().map(l -> l.substring(0, 6)).toList());
         assertTrue(lines.get(3).contains("🔧 getWeather(" + weatherArguments("北京") + ")"));
         assertTrue(lines.get(4).contains("北京：晴，26℃，微风"));
         assertTrue(lines.get(6).contains("压缩边界"));
+    }
+
+    @Test
+    void boundaryLineNamesThePreservedEventsAndTheCoveredCount() {
+        SessionService sessions = SessionDemoSupport.newSessions();
+        SessionCompactionDemo.playPlainTurns(ChatClient.builder(echoModel()).build(), sessions, SID, 4);
+
+        List<SessionEvent> whole = sessions.getEvents(SID, EventFilter.all());
+        assertEquals(9, whole.size());
+        List<String> lines = SessionCompactionDemo.renderLog(whole, sessions.getEvents(SID, EventFilter.active()),
+                ZoneId.of("Asia/Shanghai"));
+
+        // 边界按 id 点名：视图从这一刻起 = 它保留的那几条 + 之后追加的一切；被覆盖的不点名，只计数
+        assertTrue(lines.get(8).contains("点名保留 #5 #6 #7 #8"), lines.get(8));
+        assertTrue(lines.get(8).contains("覆盖 4 条"), lines.get(8));
+        assertTrue(lines.get(8).contains("上面任何一条都没被改写"), lines.get(8));
     }
 
     static List<String> snapshot(List<SessionEvent> events) {
