@@ -35,6 +35,22 @@ class SessionMemoryDemoTest {
     }
 
     @Test
+    void systemPromptIsSentOnEveryRequestButNeverStoredInTheLog() {
+        // 共享 ChatClient 带 defaultSystem（同 AgentDemoApplication.buildChatClient）：系统提示词是配置，每次请求从代码给
+        ScriptedChatModel model = new ScriptedChatModel(
+                p -> ScriptedChatModel.text("回声：" + ScriptedChatModel.lastUserText(p)));
+        ChatClient client = ChatClient.builder(model).defaultSystem("你是一个中文 AI 助手。").build();
+
+        SessionMemoryDemo.TwoTurnRun run = SessionMemoryDemo.runTwoTurns(client, SessionDemoSupport.newSessions(), "user-1");
+
+        // 每次请求模型都收到系统消息，且在最前；日志里却一条 SYSTEM 事件都没有
+        assertEquals(List.of(List.of("SYSTEM", "USER"), List.of("SYSTEM", "USER", "ASSISTANT", "USER")),
+                model.promptTypeSequences());
+        assertEquals(List.of(MessageType.USER, MessageType.ASSISTANT, MessageType.USER, MessageType.ASSISTANT),
+                run.log().stream().map(SessionEvent::getMessageType).toList());
+    }
+
+    @Test
     void describeEventShowsIndexRoleIdTimeAndText() {
         SessionEvent user = SessionEvent.builder().id("3f2a9c41").sessionId("user-1")
                 .timestamp(Instant.parse("2026-11-25T02:12:33.120Z"))
