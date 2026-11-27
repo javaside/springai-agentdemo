@@ -13,6 +13,7 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.session.EventFilter;
+import org.springframework.ai.session.EventQuery;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.SessionService;
 import org.springframework.ai.session.advisor.SessionAdvisors;
@@ -20,6 +21,7 @@ import org.springframework.ai.session.compaction.TurnCountTrigger;
 import org.springframework.ai.session.compaction.WindowCompactionStrategy;
 import org.springframework.ai.session.tool.SessionRecallTools;
 
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -81,11 +83,21 @@ public class SessionRecallDemo implements Demo {
         RecallRun run = seedAndRecall(this.chatClient, sessions, sessionId,
                 List.of(new RoundLoggingAdvisor(ToolCallingAdvisor.DEFAULT_ORDER + 100)));
 
+        System.out.println("第 4 轮压缩后：日志 " + run.logSizeBefore() + " 条 / 视图 " + run.viewSizeBefore()
+                + " 条——暗号那一轮已不在视图里。");
+        System.out.println("先用代码直接搜整份日志：searchEvents(\"" + sessionId + "\", EventQuery.keyword(\"" + SECRET_KEYWORD
+                + "\")) → " + run.codeHits().size() + " 条：");
+        ZoneId zone = ZoneId.systemDefault();
+        for (int i = 0; i < run.codeHits().size(); i++) {
+            SessionEvent hit = run.codeHits().get(i);
+            System.out.println("  " + SessionDemoSupport.describeEvent(run.logAfter().indexOf(hit) + 1, hit, zone)
+                    + "  ← 在日志里，不在视图里");
+        }
+        System.out.println("\n再让模型自己来——第 5 轮问暗号，并注册会话搜索工具 conversation_search：\n");
+
         System.out.println("\n第 5 轮 问：" + RECALL_QUESTION);
         System.out.println("第 5 轮 答：" + run.answer() + "\n");
 
-        System.out.println("第 4 轮压缩后：日志 " + run.logSizeBefore() + " 条 / 视图 " + run.viewSizeBefore()
-                + " 条——暗号那一轮已不在视图里。");
         System.out.println("召回之后：日志 " + run.logAfter().size() + " 条 / 视图 " + run.viewAfter().size()
                 + " 条。旧事件没有回到视图：进上下文的只是搜索带回的一段摘录，暗号那一轮仍然只在日志里。");
     }
@@ -114,19 +126,23 @@ public class SessionRecallDemo implements Demo {
         }
         int logSizeBefore = sessions.getEvents(sessionId, EventFilter.all()).size();
         int viewSizeBefore = sessions.getEvents(sessionId, EventFilter.active()).size();
+        // 召回首先是 SessionService 的读 API：代码直接按关键词搜整份日志，不经过模型
+        List<SessionEvent> codeHits = sessions.searchEvents(sessionId, EventQuery.keyword(SECRET_KEYWORD));
 
         List<Advisor> recallAdvisors = new ArrayList<>(extraAdvisors);
         recallAdvisors.addAll(advisors);
         String answer = SessionDemoSupport.ask(chatClient, recallAdvisors, sessionId, RECALL_QUESTION,
                 SessionRecallTools.builder(sessions).build());
 
-        return new RecallRun(logSizeBefore, viewSizeBefore, answer, sessions.getEvents(sessionId, EventFilter.all()),
-                sessions.getEvents(sessionId, EventFilter.active()));
+        return new RecallRun(logSizeBefore, viewSizeBefore, codeHits, answer,
+                sessions.getEvents(sessionId, EventFilter.all()), sessions.getEvents(sessionId, EventFilter.active()));
     }
 
-    /** 召回前后的过程数据：第 4 轮压缩后的日志 / 视图条数、召回那一问的回答、召回后的整份日志与视图。 */
-    record RecallRun(int logSizeBefore, int viewSizeBefore, String answer, List<SessionEvent> logAfter,
-            List<SessionEvent> viewAfter) {
+    /**
+     * 召回前后的过程数据：第 4 轮压缩后的日志 / 视图条数、代码直调搜索的命中、召回那一问的回答、召回后的整份日志与视图。
+     */
+    record RecallRun(int logSizeBefore, int viewSizeBefore, List<SessionEvent> codeHits, String answer,
+            List<SessionEvent> logAfter, List<SessionEvent> viewAfter) {
     }
 
     /**

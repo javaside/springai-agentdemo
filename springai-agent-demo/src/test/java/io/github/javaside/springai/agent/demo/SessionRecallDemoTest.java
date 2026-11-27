@@ -40,9 +40,15 @@ class SessionRecallDemoTest {
 
         assertEquals(9, run.logSizeBefore());
         assertEquals(4, run.viewSizeBefore());
-        List<SessionEvent> hits = sessions.searchEvents(SID, EventQuery.keyword("海棠"));
-        assertEquals(MessageType.USER, hits.get(0).getMessageType());
-        assertTrue(hits.get(0).getMessage().getText().contains("海棠"));
+        // 代码直调搜索与模型手里的工具查的是同一份日志：召回首先是 SessionService 的读 API。
+        // 这里在召回那一轮之前搜，所以只有 2 条；事后整份日志再搜会多出本轮自己的回答（搜索覆盖整份日志，含当前回合）
+        List<SessionEvent> hitsAfter = sessions.searchEvents(SID, EventQuery.keyword("海棠"));
+        assertEquals(3, hitsAfter.size());
+        assertEquals(2, run.codeHits().size());
+        assertEquals(ids(hitsAfter.subList(0, 2)), ids(run.codeHits()));
+        assertEquals(MessageType.USER, run.codeHits().get(0).getMessageType());
+        assertTrue(run.codeHits().get(0).getMessage().getText().contains("海棠"));
+        List<SessionEvent> hits = run.codeHits();
         assertFalse(ids(run.viewAfter()).contains(hits.get(0).getId()));   // 旧事件没有回到视图
         assertTrue(ids(run.logAfter()).contains(hits.get(0).getId()));     // 但一直在日志里
         assertTrue(run.answer().contains("海棠"));
