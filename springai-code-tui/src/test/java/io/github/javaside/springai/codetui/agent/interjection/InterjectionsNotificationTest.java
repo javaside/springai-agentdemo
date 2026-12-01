@@ -109,6 +109,25 @@ class InterjectionsNotificationTest {
     }
 
     @Test
+    @DisplayName("takeLastPending 真实移除：一次 VIEW|CONTROL；空队列 no-op")
+    void takeLastPendingPublishesOnlyOnRealRemoval() {
+        Interjections q = new Interjections();
+        q.offer("第一句");
+        List<Integer> bits = new ArrayList<>();
+        q.setUiChangeListener(bits::add);
+        long before = q.uiVersion();
+
+        assertEquals(java.util.Optional.of("第一句"), q.takeLastPending());
+        assertEquals(List.of(VIEW_CONTROL), bits);
+        assertEquals(before + 1, q.uiVersion());
+
+        bits.clear();
+        assertEquals(java.util.Optional.empty(), q.takeLastPending());
+        assertEquals(List.of(), bits, "空队列撤回是 no-op");
+        assertEquals(before + 1, q.uiVersion());
+    }
+
+    @Test
     @DisplayName("drainForRefill 有内容：一次 VIEW|CONTROL；两边都空时 no-op")
     void drainForRefillPublishesOnlyWithContent() {
         Interjections q = new Interjections();

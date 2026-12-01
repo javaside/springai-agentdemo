@@ -97,4 +97,54 @@ class CodeTuiViewInterjectionStatusTest {
         assertFalse(screen.contains("插话"), "无插话时不该出现该段:\n" + screen);
         assertFalse(screen.contains("思考中… ·  · "), "不该留下悬空分隔符:\n" + screen);
     }
+
+    /** 只有插话：提示写在插话段上，排队段不出现。 */
+    @Test
+    @DisplayName("仅插话：「插话 1 条 · Ctrl+Z 撤回」且无「已排队」")
+    void statusHintOnInterjectionSegmentOnly() {
+        ConversationState s = new ConversationState();
+        Handler h = new Handler();
+        CodeTuiView v = new CodeTuiView(s, h, Path.of("."));
+        s.onTurnStarted(1);
+        h.pending = 1;
+
+        String screen = ViewScreen.of(v);
+        assertTrue(screen.contains("插话 1 条 · Ctrl+Z 撤回"), "插话段应带撤回提示:\n" + screen);
+        assertFalse(screen.contains("已排队"), "没有排队消息时不该出现排队段:\n" + screen);
+    }
+
+    /** 只有排队：插话段不出现，提示落到排队段上。 */
+    @Test
+    @DisplayName("仅排队：「已排队 1 条 · Ctrl+Z 撤回」且无「插话」")
+    void statusHintOnQueuedSegmentWhenNoInterjections() {
+        ConversationState s = new ConversationState();
+        Handler h = new Handler();
+        CodeTuiView v = new CodeTuiView(s, h, Path.of("."));
+        s.onTurnStarted(1);
+        s.enqueue("排队的", null);
+
+        String screen = ViewScreen.of(v);
+        assertTrue(screen.contains("已排队 1 条 · Ctrl+Z 撤回"), "插话空了才轮到排队段写提示:\n" + screen);
+        assertFalse(screen.contains("插话"), "没有插话时不该出现插话段:\n" + screen);
+    }
+
+    /**
+     * 两者都有：提示<b>只写一处</b>（在插话段上）。两段都写会把状态行无谓地撑长，
+     * 窄终端下挤掉的是「Esc 取消」这些更要紧的键位提示。
+     */
+    @Test
+    @DisplayName("插话与排队并存：提示只在插话段，排队段不带 Ctrl+Z")
+    void statusHintWrittenOnceWhenBothPresent() {
+        ConversationState s = new ConversationState();
+        Handler h = new Handler();
+        CodeTuiView v = new CodeTuiView(s, h, Path.of("."));
+        s.onTurnStarted(1);
+        h.pending = 1;
+        s.enqueue("排队的", null);
+
+        String screen = ViewScreen.of(v);
+        assertTrue(screen.contains("插话 1 条 · Ctrl+Z 撤回"), "提示应写在插话段:\n" + screen);
+        assertTrue(screen.contains("已排队 1 条"), "排队条数仍要显示:\n" + screen);
+        assertFalse(screen.contains("已排队 1 条 · Ctrl+Z"), "提示只写一处，排队段不该再写:\n" + screen);
+    }
 }

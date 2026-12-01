@@ -70,6 +70,31 @@ class CodeTuiViewInterjectionCancelTest {
         assertTrue(s.notice().contains("插话已放回输入框"), "得告诉用户话去哪了：" + s.notice());
     }
 
+    /**
+     * 输入框<b>有草稿</b>时 Esc：草稿保留，插话追加在其后（{@code 草稿\n插话}）。
+     *
+     * <p><b>这是与重构前的一处有意偏离</b>：重构前回填是一次 {@code setText(拼接)}，会把用户正敲到一半的
+     * 草稿直接覆盖掉——那是无意的丢失，不是设计。现在回填与 Ctrl+Z 共用追加逻辑，草稿留下来了。
+     * 上面那条用例草稿为空，两个方向（覆盖 / 追加）都测不出区别，必须单独钉住。
+     */
+    @Test
+    @DisplayName("Esc 回填时输入框已有草稿：保留草稿，插话追加其后")
+    void cancelRefillKeepsExistingDraft() {
+        ConversationState s = new ConversationState();
+        Handler h = new Handler();
+        CodeTuiView v = new CodeTuiView(s, h, Path.of("."));
+        s.onTurnStarted(1);
+        v.setInputForTest("草稿");
+
+        h.delivered = "先说的";
+        h.pending.add("后说的");
+
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));
+
+        assertEquals("草稿\n先说的\n后说的", v.inputTextForTest(),
+                "草稿不能被回填顶掉；两条插话按原顺序追加其后");
+    }
+
     /** 没有插话时文案不该多出后缀——原样保持，否则是既有回归。 */
     @Test
     @DisplayName("无插话时取消文案不变")

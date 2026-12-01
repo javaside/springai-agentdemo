@@ -223,4 +223,22 @@ class TextPasteCollapseTest {
         v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));
         assertEquals("[TEXT1]", v.inputTextForTest(), "回填的全文必须重新折叠");
     }
+
+    /**
+     * Ctrl+Z 撤回走的是同一个回填口径：撤回的也是展开后的全文，同样必须重新折叠。
+     * <p>用匿名 {@code SubmitHandler} 而非 {@code CapturingHandler}：后者是 record、两参构造被既有用例
+     * 直接调用，加组件会连带改它们。
+     */
+    @Test
+    @DisplayName("Ctrl+Z 撤回超长插话：回填必须重新折叠")
+    void undoRefillReFoldsLongInterjection(@TempDir Path root) throws Exception {
+        String full = log(40, 50);
+        SubmitHandler handler = new SubmitHandler() {
+            @Override public reactor.core.Disposable submit(String text) { return null; }
+            @Override public java.util.Optional<String> takeBackLastInterjection() { return java.util.Optional.of(full); }
+        };
+        CodeTuiView v = view(root, handler);
+        v.feedKeyForTest(KeyEvent.ofChar('z', dev.tamboui.tui.event.KeyModifiers.CTRL));
+        assertEquals("[TEXT1]", v.inputTextForTest(), "撤回的全文必须重新折叠，否则输入框被顶飞");
+    }
 }

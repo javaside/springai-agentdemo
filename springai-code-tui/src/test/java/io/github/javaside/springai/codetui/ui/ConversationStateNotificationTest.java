@@ -109,6 +109,7 @@ class ConversationStateNotificationTest {
                 // ── VIEW | CONTROL：队列 / 模态 ──
                 new MutationCase("queue add", viewControl, s -> s.enqueue("q", null)),
                 new MutationCase("queue poll", viewControl, s -> s.enqueue("q", null), ConversationState::pollQueued),
+                new MutationCase("queue take last", viewControl, s -> s.enqueue("q", null), ConversationState::takeLastQueued),
                 new MutationCase("queue clear", viewControl, s -> s.enqueue("q", null), ConversationState::clearQueued),
                 new MutationCase("modal add (permission)", viewControl,
                         s -> s.onTurnStarted(1), s -> s.onPermissionRequested(1, permission(1, new CopyOnWriteArrayList<>()))),
@@ -199,6 +200,7 @@ class ConversationStateNotificationTest {
         state.onBackgroundTaskFinished("killed-task", "late", true);
         // 空队列 / 空模态 / 同值 notice / 空消息 / 零工具 / 空历史
         state.pollQueued();
+        state.takeLastQueued();                 // 空队列撤回是 no-op（镜像 pollQueued）
         state.clearQueued();
         state.removeModal(permission(1, new CopyOnWriteArrayList<>()));
         state.clearModals();

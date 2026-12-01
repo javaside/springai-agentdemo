@@ -22,6 +22,7 @@ class CodingAgentInterjectionFacadeTest {
         assertEquals(0, h.pendingInterjections());
         assertEquals(List.of(), h.takePendingInterjections());
         assertEquals(List.of(), h.takeBackInterjections());
+        assertEquals(java.util.Optional.empty(), h.takeBackLastInterjection());
     }
 
     /** CodingAgent 自己的桩路径同样要 no-op：短重载补的是 null，四个方法都得挡住。 */
@@ -34,6 +35,19 @@ class CodingAgentInterjectionFacadeTest {
         assertEquals(0, h.pendingInterjections());
         assertEquals(List.of(), h.takePendingInterjections());
         assertEquals(List.of(), h.takeBackInterjections());
+        assertEquals(java.util.Optional.empty(), h.takeBackLastInterjection());
+    }
+
+    /** 撤回门面必须真委托到 takeLastPending：拿到最后一条原文，且队列真的少了一条。 */
+    @Test
+    @DisplayName("takeBackLastInterjection 委托到队列：取最后一条并消费")
+    void takeBackLastInterjectionDelegatesToQueue() {
+        Interjections q = new Interjections();
+        q.offer("x");
+        SubmitHandler h = facadeOver(q);
+
+        assertEquals(java.util.Optional.of("x"), h.takeBackLastInterjection());
+        assertEquals(0, q.pendingCount(), "撤回应消费掉那条，否则面板永远显示 1 条");
     }
 
     /** interject 必须落进队列，否则状态栏永远是 0、模型永远收不到。 */
