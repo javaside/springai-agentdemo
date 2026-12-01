@@ -232,8 +232,7 @@ public final class GoalManager implements UiChangeSource {
             this.epoch = goalIds.incrementAndGet();
             this.phase = GoalPhase.RUNNING;
             this.pauseReason = null;
-            this.turnsUsed = 0;
-            this.stalledStreak = this.errorStreak = this.evalFailures = this.protocolFailures = 0;
+            clearGoalFieldsLocked();      // 换代即清：新 goal 不见旧滚动记录/轨迹、不背旧账；首轮 prompt 写「（首轮）」
             var snap = usage == null ? null : usage.snapshot();
             this.basePromptTokens = snap == null ? 0 : snap.promptTokens();
             this.baseCompletionTokens = snap == null ? 0 : snap.completionTokens();
@@ -241,11 +240,6 @@ public final class GoalManager implements UiChangeSource {
             this.gapDeadlineEpochMs = null;
             this.evalInFlight = false;        // 旧 goal 在途评估按 epoch 丢弃
             this.activatedAt = Instant.now(clock);
-            this.history.clear();             // 新 goal 不见旧滚动记录（换代即清）
-            this.evalTraces.clear();          // 轨迹同理：新 goal 不背旧账
-            this.lastEvalReason = null;       // 首轮：prompt 写「（首轮）」
-            this.stateLedger = "";
-            this.lastSummary = "";
             epochForLog = this.epoch;         // 锁内捕获：锁外读字段会与下一次 activate 换代竞态（M3）
             version = changed();
         }
@@ -341,19 +335,30 @@ public final class GoalManager implements UiChangeSource {
             autoTurnPending = false;
             gapDeadlineEpochMs = null;
             evalInFlight = false;
-            turnsUsed = 0;
-            stalledStreak = errorStreak = evalFailures = protocolFailures = 0;
-            history.clear();
-            evalTraces.clear();
-            lastEvalReason = null;
-            stateLedger = "";
-            lastSummary = "";
+            clearGoalFieldsLocked();      // INACTIVE 不留旧 goal 残影（见方法注释）
             activatedAt = null;
             epoch = goalIds.incrementAndGet();
             version = changed();
         }
         publish(version);
         if (wasActive) log.info("goal 已重置（换会话），旧会话快照保留");
+    }
+
+    /**
+     * 锁内清零 goal 的数据字段：轮次、四族熔断计数、滚动记录、评估轨迹、上一轮结论、账本、终局摘要。
+     * 须持有监视器。{@link #activate}（换代即清）与 {@link #reset}（回 INACTIVE）共用这一份——两处各写
+     * 一遍迟早漂移（新增一个数据字段时漏清一处，就是「无 goal 却有残影」）。相位/pauseReason/pending/
+     * deadline/evalInFlight/activatedAt 这些状态机控制位不在此列：pending 与 activatedAt 两处取值不同，
+     * 须由调用方各自置值。
+     */
+    private void clearGoalFieldsLocked() {
+        turnsUsed = 0;
+        stalledStreak = errorStreak = evalFailures = protocolFailures = 0;
+        history.clear();
+        evalTraces.clear();
+        lastEvalReason = null;
+        stateLedger = "";
+        lastSummary = "";
     }
 
     /** 熔断暂停（包内）：RUNNING→PAUSED(reason)，取消待发轮与倒计时；其余相态 no-op。 */

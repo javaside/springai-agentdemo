@@ -154,9 +154,18 @@ class GoalPersistenceTest {
         assertTrue(enteredSave.await(5, TimeUnit.SECONDS));
         Thread b = new Thread(g::takeAutoTurn);                // UI 线程：turnsUsed=2，落盘应卡在 persistLock
         b.start();
-        awaitUntil(() -> g.snapshot().turnsUsed() == 2);       // B 已改状态（尚未写盘）
-        release.countDown();
+        try {
+            awaitUntil(() -> g.snapshot().turnsUsed() == 2);   // B 已改状态（尚未写盘）
+            // 存活性断言是杀「无 persistLock」变异的确定性一击：正确实现下 A 持着 persistLock 卡在 save，
+            // B 改完状态必然卡在 persistLock 上；没有 persistLock 时 B 畅通无阻、500ms 内写完退出——这里就红，
+            // 不必去赌 A/B 两次 save 谁后落盘（awaitUntil 首检若落在 B 写盘之后，那场赌局是变异赢）。
+            b.join(500);
+            assertTrue(b.isAlive(), "B 须在 persistLock 上排队（不得抢在 A 之前写盘）");
+        } finally {
+            release.countDown();                               // 断言失败也放 A 走，不留悬挂线程
+        }
         a.join(5_000); b.join(5_000);
+        assertFalse(a.isAlive(), "A 须在 5s 内结束"); assertFalse(b.isAlive(), "B 须在 5s 内结束");
         assertEquals(2, stored("s1").turnsUsed(), "旧快照不得覆盖新状态（A 的 turnsUsed=1 若后写即红）");
     }
 
