@@ -270,16 +270,11 @@ public final class GoalManager implements UiChangeSource {
     /**
      * {@code /goal-pause}：RUNNING→PAUSED(COMMAND)，取消待发轮与倒计时；其余相态（INACTIVE/终态/
      * 已 PAUSED）no-op 不推版本。与 {@link #pauseByEsc} 第一级同机制，仅原因记 COMMAND——故 Esc
-     * 在此不升级，放弃须显式 {@code /goal-stop}（spec §3.3）。
+     * 在此不升级，放弃须显式 {@code /goal-stop}（spec §3.3）。直接走包内 {@link #pause}：守卫与清场
+     * 只保留那一个执行点，不逐字复刻一份（两份同体迟早漂移）。
      */
     public void pauseByCommand() {
-        long version;
-        synchronized (this) {
-            if (phase != GoalPhase.RUNNING) return;
-            pauseLocked(PauseReason.COMMAND);
-            version = changed();
-        }
-        publish(version);
+        pause(PauseReason.COMMAND);
     }
 
     /**
@@ -306,12 +301,16 @@ public final class GoalManager implements UiChangeSource {
     /**
      * 换会话前回到 INACTIVE：无条件清 condition/pauseReason/pending/deadline/evalInFlight 并换代
      * （旧代在途评估的迟到回调按 epoch 作废）。<b>不落盘</b>（Task 2 兑现）：旧会话的快照须原样保留
-     * ——它可能正 PAUSED 等着 {@code /resume} 回来恢复，这里若写 CLEARED 会把它抹掉（spec §3.5）。
+     * ——它可能正 PAUSED 等着 {@code /goal-resume} 回来恢复，这里若写 CLEARED 会把它抹掉（spec §3.5）。
      * 轮次/滚动记录等由下一次 {@link #activate} 或 restoreFrom 自行覆写，这里不越俎。
+     * INFO 日志只在原本有 goal（phase≠INACTIVE）时打：换会话会无条件调到这里，无 goal 的会话是常态，
+     * 此时并没有「旧会话快照」可保留，刷出来只会失真。
      */
     public void reset() {
         long version;
+        boolean wasActive;
         synchronized (this) {
+            wasActive = phase != GoalPhase.INACTIVE;   // 锁内捕获：锁外读字段会与并发 activate/reset 竞态
             phase = GoalPhase.INACTIVE;
             pauseReason = null;
             condition = null;
@@ -322,7 +321,7 @@ public final class GoalManager implements UiChangeSource {
             version = changed();
         }
         publish(version);
-        log.info("goal 已重置（换会话），旧会话快照保留");
+        if (wasActive) log.info("goal 已重置（换会话），旧会话快照保留");
     }
 
     /** 熔断暂停（包内）：RUNNING→PAUSED(reason)，取消待发轮与倒计时；其余相态 no-op。 */
