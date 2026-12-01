@@ -93,6 +93,37 @@ class CodeTuiViewUndoInterjectionTest {
         assertEquals("git-commit-message", v.pendingSkillForTest(), "skill 重新挂载");
         assertEquals(0, s.queuedCount());
         assertTrue(s.notice().contains("已撤回排队消息"), s.notice());
+        // 反向守卫：输入框上方没挂过技能就没有「替换」可言—— notice 若无条件拼这句，上面那条 contains 断不出
+        assertFalse(s.notice().contains("替换"), "未发生覆盖时不得提「替换」：" + s.notice());
+    }
+
+    /**
+     * spec §5.6：撤回的排队消息带 skill、而输入框上方<b>已挂</b>另一个 skill 时，以撤回的为准（覆盖），
+     * 但被顶掉的旧 skill 不能静默消失——技能标签只是换了个名，用户看不出原来那个去哪了，notice 必须点名谁换了谁。
+     */
+    @Test void undoQueuedSkillReplacesMountedSkillAndSaysSo(@TempDir Path root) {
+        ConversationState s = new ConversationState(); Handler h = new Handler();
+        CodeTuiView v = busyView(s, h);
+        v.mountSkillForTest("skill-a");                 // 输入框上方已挂一个技能（/skill 的效果）
+        s.enqueue("排队的", "skill-b");
+        v.feedKeyForTest(ctrlZ());
+        assertEquals("排队的", v.inputTextForTest());
+        assertEquals("skill-b", v.pendingSkillForTest(), "撤回的 skill 覆盖已挂载的（更晚的操作，spec §5.6）");
+        assertTrue(s.notice().contains("替换"), "覆盖必须在 notice 里说明，不得静默丢弃旧 skill：" + s.notice());
+        assertTrue(s.notice().contains("skill-b") && s.notice().contains("skill-a"),
+                "说明要点名新、旧两个 skill，不能只说一句「已替换」：" + s.notice());
+    }
+
+    /** 同名 skill 落回自己头上不算替换：标签没变，notice 不得谎称换了人。 */
+    @Test void undoQueuedSameSkillAsMountedIsNotAReplacement(@TempDir Path root) {
+        ConversationState s = new ConversationState(); Handler h = new Handler();
+        CodeTuiView v = busyView(s, h);
+        v.mountSkillForTest("skill-a");
+        s.enqueue("排队的", "skill-a");
+        v.feedKeyForTest(ctrlZ());
+        assertEquals("skill-a", v.pendingSkillForTest());
+        assertFalse(s.notice().contains("替换"), s.notice());
+        assertTrue(s.notice().contains("已撤回排队消息"), s.notice());
     }
 
     @Test void undoQueuedWhenIdle(@TempDir Path root) {

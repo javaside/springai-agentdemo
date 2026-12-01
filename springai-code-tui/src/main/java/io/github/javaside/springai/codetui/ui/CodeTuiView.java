@@ -2296,7 +2296,7 @@ public final class CodeTuiView extends InlineApp {
      * <p><b>为什么与 Esc 共用 {@link #appendRefillToInput}</b>：回填的三条纪律（追加不覆盖、超长重折叠、
      * 光标到末尾）漏一处就是回归，两处各写一份迟早漂移——尤其是折叠口径，漏了就是把几 KB 日志直接灌进输入框。
      * 排队消息在 View 侧（{@link ConversationState}），不经门面；带 skill 的一并重新挂到
-     * {@code pendingSkill}（撤回的是更晚的操作，已有值直接覆盖）。
+     * {@code pendingSkill}（撤回的是更晚的操作，已有值直接覆盖；被顶掉的旧 skill 在 notice 里点名，spec §5.6）。
      */
     private void undoLastPendingMessage() {
         Optional<String> ij = onSubmit.takeBackLastInterjection();
@@ -2308,8 +2308,12 @@ public final class CodeTuiView extends InlineApp {
         ConversationState.Queued q = state.takeLastQueued();
         if (q != null) {
             appendRefillToInput(q.text());
+            // 覆盖前先记旧值：技能标签只是换了个名，用户看不出原先挂的那个去哪了——被顶掉的 skill 要在
+            // notice 里点名，不能静默丢弃（spec §5.6）。同名落回自己头上标签没变，不算替换。
+            String old = pendingSkill;
+            boolean replaced = q.skill() != null && old != null && !old.equals(q.skill());
             if (q.skill() != null) pendingSkill = q.skill();
-            state.setNotice("已撤回排队消息");
+            state.setNotice("已撤回排队消息" + (replaced ? "，技能 " + q.skill() + " 替换了 " + old : ""));
             return;
         }
         state.setNotice("没有可撤回的消息");
