@@ -919,7 +919,9 @@ public final class GoalManager implements UiChangeSource {
      * <ul>
      *   <li>未绑仓库 / sessionId 为 null / 无键 → {@code false}，零变更、零写入；</li>
      *   <li>坏 JSON、缺相位、空白 condition → {@code warn} + {@code false}：快照是我们自己写的，写出这种
-     *       东西说明文件被外力动过，值得留一行；</li>
+     *       东西说明文件被外力动过，值得留一行；history / evalTraces 含 <b>null 元素</b>同归此类——它们若进了
+     *       {@link #applyLocked} 会在 {@code ArrayDeque.addLast(null)} 上锁内 NPE 逃出去，且此前前半字段已被
+     *       覆盖，所以这一条必须在锁外分诊阶段拦下；</li>
      *   <li>{@code v != VERSION} → {@code debug} + {@code false}：降级打开新版本文件是可预期的，不刷 WARN；</li>
      *   <li>快照相位 INACTIVE → {@code debug} + {@code false}：落盘从不写 INACTIVE（§5.3），真读到也只是
      *       「无 goal」，不替它造一个 PAUSED；</li>
@@ -965,6 +967,12 @@ public final class GoalManager implements UiChangeSource {
             log.warn("goal 快照条件为空（session={}），按无 goal 处理", sessionId);
             return false;
         }
+        if (hasNullElement(s.history()) || hasNullElement(s.evalTraces())) {
+            // 必须在 applyLocked 之前拦：ArrayDeque.addLast(null) 会 NPE，留到锁内才炸的话 condition/轮次/
+            // 计数已被覆盖了一半，异常还会从 -c 启动路径逃出去。坏快照一律整份作废（锁外、零变更）。
+            log.warn("goal 快照损坏（session={}）：history/evalTraces 含 null 元素，按无 goal 处理", sessionId);
+            return false;
+        }
         GoalPhase restored;
         long version;
         synchronized (this) {
@@ -989,6 +997,10 @@ public final class GoalManager implements UiChangeSource {
      * accumulator 的读数——之后 {@link #spentLocked} 的 Δ 就是「恢复之后新烧的」。两个 {@code ""} 字段
      * 把 null 兜成空串：状态机的不变量是账本/摘要非 null（{@code onVerdict} 只在非 null 时覆盖账本），
      * 文件里缺字段不能把不变量打破。
+     *
+     * <p><b>前置条件</b>：{@code s.history()} / {@code s.evalTraces()} 不含 null <b>元素</b>（列表本身为 null 可以，
+     * 下面兜成空）——{@code ArrayDeque.addLast(null)} 会 NPE，而那时 condition/轮次/计数已经写了一半。这道门由
+     * {@link #restoreFrom} 在锁外分诊阶段用 {@link #hasNullElement} 把守；锁内只写字段，不重复校验。
      */
     void applyLocked(GoalPersistentState s) {
         condition = s.condition();
@@ -1022,6 +1034,19 @@ public final class GoalManager implements UiChangeSource {
         var snap = usage == null ? null : usage.snapshot();
         basePromptTokens = snap == null ? 0 : snap.promptTokens();
         baseCompletionTokens = snap == null ? 0 : snap.completionTokens();
+    }
+
+    /**
+     * 列表是否含 null <b>元素</b>（列表本身为 null 不算：Jackson 缺字段 → null，{@link #applyLocked} 会兜成空）。
+     * 不用 {@code list.contains(null)}：{@code List.of()} 一族的不可变列表对 null 查询直接抛 NPE
+     * （JDK 17 实测 {@code List.of().contains(null)} → NullPointerException），逐个遍历对任何 List 实现都安全。
+     */
+    private static boolean hasNullElement(List<?> list) {
+        if (list == null) return false;
+        for (Object e : list) {
+            if (e == null) return true;
+        }
+        return false;
     }
 
     /**

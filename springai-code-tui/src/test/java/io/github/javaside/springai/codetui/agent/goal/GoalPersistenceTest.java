@@ -17,6 +17,7 @@ import org.springframework.ai.session.SessionEvent;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -204,17 +205,23 @@ class GoalPersistenceTest {
         gm.recordTurnMaterial(new GoalTurnMaterial("做了 A", 2, null));
         gm.beginEvaluation(); gm.onVerdict(gm.currentEpoch(), unsat("还差 B", "✓ A ✗ B"));
         gm.takeAutoTurn();                                     // turnsUsed=1
+        // 对照组必须取「恢复前」的文件快照：restoreFrom 走 publish 会把 g 自己的 captureLocked() 写回文件，
+        // 之后再读文件就是拿 g 比 g（循环断言——删掉 applyLocked 的灌入照样绿）。
+        GoalPersistentState expected = stored("s1");
+        assertEquals(1, expected.history().size(), "前置：快照须带着非空滚动记录，否则下面的断言是空的");
+        assertEquals(1, expected.evalTraces().size(), "前置：快照须带着非空评估轨迹，否则下面的断言是空的");
         GoalManager g = freshBound("s1");
         assertTrue(g.restoreFrom("s1"));
         assertEquals(GoalPhase.PAUSED, g.phase());
         assertEquals(PauseReason.RESTORED, g.snapshot().pauseReason());
         assertEquals("迁移完成", g.snapshot().condition());
         assertEquals(1, g.snapshot().turnsUsed());
-        assertFalse(g.hasAutoTurnPending()); assertNull(g.gapDeadlineEpochMs());
-        GoalPersistentState expected = stored("s1");
         synchronized (g) {
-            assertEquals(expected.evalTraces(), g.captureLocked().evalTraces());
-            assertEquals(expected.history(), g.captureLocked().history());
+            GoalPersistentState actual = g.captureLocked();
+            assertEquals(expected.history(), actual.history(), "滚动记录（评估器输入素材）须原样恢复");
+            assertEquals(expected.evalTraces(), actual.evalTraces(), "评估轨迹须原样恢复");
+            assertEquals(expected.lastEvalReason(), actual.lastEvalReason(), "上一轮评估结论须原样恢复");
+            assertEquals(expected.stateLedger(), actual.stateLedger(), "累积进度账本须原样恢复");
         }
         assertEquals(PauseReason.RESTORED, stored("s1").pauseReason(), "恢复后写回 RESTORED（幂等）");
     }
@@ -289,6 +296,14 @@ class GoalPersistenceTest {
         usage.record(new org.springframework.ai.chat.metadata.DefaultUsage(150, 0, 150, null, 0L, 0L));
         assertEquals(1050, g.snapshot().tokenSpent());
         assertTrue(g.budgetExceeded(), "1050 ≥ 1000：结转计入预算");
+        // 硬约束「activate() 时清零 carriedSpent（新 goal 不背旧账）」：恢复后再 /goal 新条件，预算不得被旧账吃掉。
+        // 删掉 clearGoalFieldsLocked 的 carriedSpent = 0，下面的 0 就是 900；activate 若不重取基线则是 150
+        // （基线停在恢复时的 200，此刻读数 350）。
+        g.activate("新 goal");
+        assertEquals(0, g.snapshot().tokenSpent(), "activate 须清零结转，且基线按此刻读数（350）重取");
+        usage.record(new org.springframework.ai.chat.metadata.DefaultUsage(150, 0, 150, null, 0L, 0L));   // 累计 500
+        assertEquals(150, g.snapshot().tokenSpent(), "新 goal 只对自己激活之后的增量计账");
+        assertFalse(g.budgetExceeded(), "旧账若没清：900 + 150 = 1050 ≥ 1000，新 goal 一开跑就被判超预算");
     }
 
     /**
@@ -310,20 +325,11 @@ class GoalPersistenceTest {
         assertEquals(900, g.snapshot().tokenSpent(), "accumulator 归零后的 100 仍低于旧基线：Δ 继续按 0 计");
     }
 
-    @Test void restoreBumpsEpochSoLateVerdictIsDropped() {
-        ensureSession("s1"); gm.activate("g");
-        GoalManager g = freshBound("s1");
-        g.activate("本地新 goal"); long e = g.currentEpoch();
-        g.reset();
-        assertTrue(g.restoreFrom("s1"));
-        assertTrue(g.currentEpoch() > e);
-        g.onVerdict(e, new GoalVerdict(GoalVerdict.Outcome.SATISFIED, "迟到", false, null, "raw"));
-        assertEquals(GoalPhase.PAUSED, g.phase(), "旧代 verdict 作废，不得改判恢复态");
-    }
-
     /**
-     * 补充（简报之外）：上面那条里 reset() 自己也换代，删掉 restoreFrom 的换代照样绿——杀不掉变异。
-     * 这里不先 reset、直接在一个已有 goal 的实例上恢复：换代必须是 restoreFrom 自己做的。
+     * restoreFrom <b>自身</b>换代：在一个已有 goal 的实例上直接恢复（不先 reset），epoch 仍须前进——否则旧代的
+     * 在途评估回调会按「同代」改判刚恢复出来的状态（下面的迟到 SATISFIED 就会把它终结）。
+     * 换代只能来自 restoreFrom 自己：若照调用方契约先 reset() 再恢复，reset() 自己也换代，「epoch &gt; e」永真、
+     * 杀不掉「删掉 applyLocked 换代」的变异（简报原用例 restoreBumpsEpochSoLateVerdictIsDropped 即因此删除）。
      */
     @Test void restoreBumpsEpochOnItsOwn() {
         ensureSession("s1"); gm.activate("g"); gm.pauseByCommand();
@@ -335,6 +341,44 @@ class GoalPersistenceTest {
         g.onVerdict(e, new GoalVerdict(GoalVerdict.Outcome.SATISFIED, "迟到", false, null, "raw"));
         assertEquals(GoalPhase.PAUSED, g.phase());
         assertEquals(PauseReason.RESTORED, g.snapshot().pauseReason());
+    }
+
+    /**
+     * 恢复须清 pending / deadline / evalInFlight（上个进程的运行时状态，本进程没有执行者）——但这条断言只在
+     * 「恢复前它们确实被置位」的实例上才有杀伤力：全新实例上三者天然是 cleared，删掉 applyLocked 的三行清位
+     * 照样绿（审查 Important #2）。所以先在本进程里把三者真实置起来再恢复。调用方契约是先 reset() 再
+     * restoreFrom()，而 reset() 自己就会清这三样——要让「applyLocked 自己清」可被杀死，只能违反契约直接在
+     * 有运行时状态的实例上恢复。
+     *
+     * <p>pending 与 evalInFlight 互斥（beginEvaluation 要求无待发轮；UNSATISFIED verdict 置 pending 的同时自清
+     * 在飞），一次置不齐三个，分两段：第一段置在飞评估，第二段经 UNSATISFIED verdict 置 pending + 倒计时
+     * （cfg() 的 turnGapSeconds=0 不置倒计时，须另给 60s 的配置）。
+     */
+    @Test void restoreClearsRuntimeFlagsOnLiveInstance() {
+        ensureSession("s1"); gm.activate("g"); gm.pauseByCommand();      // 文件里：PAUSED(COMMAND)
+        GoalManager g = new GoalManager(new GoalConfig(25, 3, 5_000_000L, 60, 2, 2, 3, 60, ""), null);   // turnGap=60s
+        g.bindSession(null, repo, () -> "s1");
+        g.activate("本地 goal");
+        assertTrue(g.hasAutoTurnPending(), "前置：activate 置首轮 pending");
+        g.takeAutoTurn();                                       // 消费首轮，否则 beginEvaluation 返回 -1
+        long e = g.beginEvaluation();
+        assertNotEquals(-1L, e, "评估应可发起");
+        assertTrue(g.evaluationInFlight(), "前置：评估在飞");
+        assertTrue(g.restoreFrom("s1"));
+        assertEquals(PauseReason.RESTORED, g.snapshot().pauseReason());
+        assertFalse(g.evaluationInFlight(), "在飞评估是上个进程/旧 goal 的运行时状态，恢复须清");
+
+        g.resume();                                             // → RUNNING，pending=true
+        g.takeAutoTurn();                                       // 消费，pending=false
+        long e2 = g.beginEvaluation();
+        assertNotEquals(-1L, e2, "评估应可发起");
+        g.onVerdict(e2, unsat("还差 B", "✓ A ✗ B"));
+        assertTrue(g.hasAutoTurnPending(), "前置：UNSATISFIED 置下一自动轮 pending");
+        assertNotNull(g.gapDeadlineEpochMs(), "前置：UNSATISFIED 置倒计时（turnGap=60s）");
+        assertTrue(g.restoreFrom("s1"));
+        assertFalse(g.hasAutoTurnPending(), "待发轮是上个进程的运行时状态，恢复须清");
+        assertNull(g.gapDeadlineEpochMs(), "倒计时同上，恢复须清");
+        assertFalse(g.evaluationInFlight());
     }
 
     @Test void stopAfterRestorePersistsTerminal() {
@@ -370,6 +414,46 @@ class GoalPersistenceTest {
         } finally { logger.detachAppender(appender); }
     }
 
+    /**
+     * history/evalTraces 里的 null 元素 = 坏快照：若留到 applyLocked 才碰，{@code ArrayDeque.addLast(null)} 会在
+     * 锁内 NPE 逃出 restoreFrom（{@code -c} 直接崩），而且此前 condition/轮次/计数已被覆盖了一半——这是
+     * 「坏快照 → warn + false、状态零变更」口径上唯一的洞。校验须在 applyLocked 之前（锁外分诊阶段），
+     * 命中即整份快照作废。两段：全新实例照控制器口径（false / INACTIVE / 恰一行 WARN）；非全新实例证明
+     * 「零变更」——正在跑的 goal 不得被半覆盖，且不推 uiVersion（不 publish）。
+     */
+    @Test void nullElementInSnapshotIsRejectedWithoutTouchingState() {
+        ensureSession("s1");
+        String nullHistory = new GoalPersistentState(1, "g", GoalPhase.RUNNING, null, 3, 0, 0, 0, 0,
+                "账本", "结论", "", Instant.now(), 900, List.of(), Collections.singletonList(null)).toJson();
+        putRaw("s1", nullHistory);
+        assertTrue(nullHistory.contains("\"history\":[null]"), "前置：快照原文确实带 null 元素：" + nullHistory);
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(GoalManager.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>(); appender.start(); logger.addAppender(appender);
+        try {
+            GoalManager g = freshBound("s1");
+            assertFalse(g.restoreFrom("s1"), "含 null 元素 = 坏快照：不抛、返回 false");
+            assertEquals(GoalPhase.INACTIVE, g.phase());
+            assertEquals(1, warns(appender), "恰一行 WARN:" + appender.list);
+            assertTrue(warnMessages(appender).get(0).contains("null 元素"), appender.list.toString());
+
+            // 非全新实例：evalTraces 含 null 同样作废，且正在跑的 goal 不得被半覆盖（修复前 condition 先被写、
+            // phase 还没写就 NPE）。activate 的落盘会把上面的坏快照盖掉，须重新塞一份。
+            g.activate("本地 goal");
+            long epoch = g.currentEpoch(); long version = g.uiVersion();
+            String nullTraces = new GoalPersistentState(1, "g", GoalPhase.RUNNING, null, 3, 0, 0, 0, 0,
+                    "账本", "结论", "", Instant.now(), 900, Collections.singletonList(null), List.of()).toJson();
+            putRaw("s1", nullTraces);
+            assertFalse(g.restoreFrom("s1"));
+            assertEquals(GoalPhase.RUNNING, g.phase(), "坏快照零变更：相位不动");
+            assertEquals("本地 goal", g.snapshot().condition(), "坏快照零变更：条件不被半覆盖");
+            assertEquals(0, g.snapshot().turnsUsed(), "快照里的 turnsUsed=3 不得漏进来");
+            assertEquals(epoch, g.currentEpoch(), "坏快照不换代");
+            assertEquals(version, g.uiVersion(), "坏快照不推版本（不 publish）");
+            assertEquals(nullTraces, repo.findById("s1").metadata().get(GoalPersistentState.METADATA_KEY), "坏快照不落盘：文件原样");
+            assertEquals(2, warns(appender), "evalTraces 含 null 同样恰一行 WARN:" + appender.list);
+        } finally { logger.detachAppender(appender); }
+    }
+
     // ── 测试助手 ──────────────────────────────────────────────────────
 
     /** {@code latch.await(5s)} 吞 {@link InterruptedException}（钩子里没法抛受检异常）。 */
@@ -399,7 +483,12 @@ class GoalPersistenceTest {
 
     /** appender 捕到的 WARN 行数（恢复路径的坏快照只许 WARN、不许 ERROR/堆栈）。 */
     private static long warns(ListAppender<ILoggingEvent> appender) {
-        return appender.list.stream().filter(e -> e.getLevel() == Level.WARN).count();
+        return warnMessages(appender).size();
+    }
+
+    /** appender 捕到的 WARN 行文本（按捕获顺序；只看 WARN，免得 INFO/DEBUG 行混进下标）。 */
+    private static List<String> warnMessages(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().filter(e -> e.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     /**
