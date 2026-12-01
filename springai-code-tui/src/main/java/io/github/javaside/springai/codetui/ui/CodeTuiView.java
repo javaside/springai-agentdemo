@@ -102,6 +102,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static io.github.javaside.springai.codetui.ui.Theme.*;   // 配色 / 样式（DIM/HINT/PICK_SEL/… + styleFor），定义见 Theme
@@ -2119,6 +2120,7 @@ public final class CodeTuiView extends InlineApp {
      * <ul>
      *   <li>Ctrl+C / quit → 退出；</li>
      *   <li>Esc / cancel → 取消当前回合（返回 HANDLED 以免 Esc 被路由器用去清焦点）；</li>
+     *   <li>Ctrl+Z → 撤回最后一条未送达的插话/排队消息，放回输入框（不碰回合）；</li>
      *   <li>Enter（无 Shift/Alt）→ 提交并拦截，textArea 不再插入换行；</li>
      *   <li>Shift/Alt+Enter → 放行（UNHANDLED），交给 textArea 插入换行（能否区分取决于终端）；</li>
      *   <li>readline 编辑键（{@link #onEditShortcut}）：Ctrl+A/E 行首尾、Ctrl/Alt+←→ 与 Alt+B/F 按词跳、
@@ -2169,6 +2171,13 @@ public final class CodeTuiView extends InlineApp {
         if (k.hasCtrl() && k.isChar('x')) {
             attachmentsCancelled = true;
             return EventResult.HANDLED;    // 无图时也吞掉：控制键漏进编辑器比无反馈更糟
+        }
+        // 撤回最后一条未送达的插话/排队消息（Ctrl+Z）。同 Ctrl+X 必须在转交 textArea 前拦下；
+        // 无消息时也吞键——控制键漏进编辑器比无反馈更糟。readline 里 Ctrl+Z 是 suspend，
+        // 但本应用自己解析按键、不经 tty 信号（与 Ctrl+X 同理）。
+        if (k.hasCtrl() && k.isChar('z')) {
+            undoLastPendingMessage();
+            return EventResult.HANDLED;
         }
         // 正在浏览历史（histIndex<size）时 ↑↓ 始终翻历史——即使翻到的是一条 /命令、补全菜单也弹出来了，
         // 也不让菜单抢走 ↑↓（否则一遇到 /model 就卡住翻不动）。菜单的 Tab/Enter/Esc 仍照常处理。
@@ -2264,18 +2273,57 @@ public final class CodeTuiView extends InlineApp {
         if (!refill.isEmpty()) {
             // 回填的插话是<b>展开后</b>的全文（提交时 [TEXTn] 已还原）：超长条目必须
             // 重新折叠登记，否则取消一次就把几千行日志灌回输入框、界面再次被顶飞。
-            StringBuilder b = new StringBuilder();
-            for (String s : refill) {
-                if (b.length() > 0) b.append('\n');
-                b.append(shouldCollapsePaste(s) ? registerTextPlaceholder(s) : s);
-            }
-            inputState.setText(b.toString());
-            inputState.moveCursorToEnd();            // 光标落在文末：用户多半要接着改一改重发
+            // 逐条走 appendRefillToInput：空草稿时等价 setText(piece)，多条时 "a" + "\n" + "b"，
+            // 与原先 StringBuilder 一次拼接的字串结果完全相同；折叠口径则与 Ctrl+Z 撤回同源。
+            for (String s : refill) appendRefillToInput(s);
         }
         state.setNotice(running || dropped > 0
                 ? "已取消当前回合" + (dropped > 0 ? "，丢弃 " + dropped + " 条排队" : "")
                         + (refill.isEmpty() ? "" : "，插话已放回输入框")
                 : "");
+    }
+
+    /**
+     * Ctrl+Z：撤回<b>最后一条</b>未送达的消息，放回输入框（可改后重发）。<b>不碰回合</b>——
+     * 那是 Esc 的事；两者分工一句话：Esc 是「都别跑了」，这里是「刚才那句不算」。
+     *
+     * <p><b>为什么先插话后排队</b>：送达顺序就是插话先（下一次模型调用）、排队后（回合结束），
+     * 撤回「最后一条」= 撤回最晚会被听见的那条。先清插话再清排队，与用户对「队列」的心智模型一致。
+     *
+     * <p><b>为什么与 Esc 共用 {@link #appendRefillToInput}</b>：回填的三条纪律（追加不覆盖、超长重折叠、
+     * 光标到末尾）漏一处就是回归，两处各写一份迟早漂移——尤其是折叠口径，漏了就是把几 KB 日志直接灌进输入框。
+     * 排队消息在 View 侧（{@link ConversationState}），不经门面；带 skill 的一并重新挂到
+     * {@code pendingSkill}（撤回的是更晚的操作，已有值直接覆盖）。
+     */
+    private void undoLastPendingMessage() {
+        Optional<String> ij = onSubmit.takeBackLastInterjection();
+        if (ij.isPresent()) {
+            appendRefillToInput(ij.get());
+            state.setNotice("已撤回插话，可修改后重发");
+            return;
+        }
+        ConversationState.Queued q = state.takeLastQueued();
+        if (q != null) {
+            appendRefillToInput(q.text());
+            if (q.skill() != null) pendingSkill = q.skill();
+            state.setNotice("已撤回排队消息");
+            return;
+        }
+        state.setNotice("没有可撤回的消息");
+    }
+
+    /**
+     * 把一条消息回填到输入框（Esc 取消回填 / Ctrl+Z 撤回共用）：<b>追加不覆盖</b>当前草稿
+     * （{@code 草稿 + "\n" + 文本}），超长条目重新折叠为 {@code [TEXTn]}，光标落到文末。
+     *
+     * <p><b>为什么追加</b>：用户正在打的草稿不该被自己按键撤回的消息顶掉——覆盖一次就是丢一句话。
+     * <b>为什么折叠</b>：回填的是提交时已展开的全文，不折叠就把输入框顶飞（见 cancelCurrentTurnForUser）。
+     */
+    private void appendRefillToInput(String text) {
+        String piece = shouldCollapsePaste(text) ? registerTextPlaceholder(text) : text;
+        String cur = inputState.text();
+        inputState.setText(cur.isEmpty() ? piece : cur + "\n" + piece);
+        inputState.moveCursorToEnd();            // 光标落在文末：用户多半要接着改一改重发
     }
 
     /**
@@ -4173,6 +4221,7 @@ public final class CodeTuiView extends InlineApp {
         state.pushInfo("可用命令：");
         for (SlashCommand c : COMMANDS) state.pushInfo("  " + c.name() + "   " + c.desc());
         state.pushInfo("快捷键：Enter 发送 · \\+Enter 换行 · Esc 取消 · Ctrl+C 退出");
+        state.pushInfo("消息：Ctrl+Z 撤回最后一条未送达的插话/排队消息 · Esc 取消回合");
         state.pushInfo("编辑：Ctrl+A/E 行首尾 · Ctrl/Alt+←→ 按词跳 · Ctrl+W 删前词 · Ctrl+U/K 删至行首/尾");
         state.pushInfo("权限：Shift+Tab 切换模式 · /permissions 查看规则");
     }
@@ -5356,12 +5405,14 @@ public final class CodeTuiView extends InlineApp {
         if (state.isCompacting()) return richText(statusBar.compacting(state.compactElapsedNanos(), animTick));   // 压缩指示器优先于普通思考/工具状态
         // 已挂载技能不再占状态栏——改由输入框正上方的技能标签（skillTag）常驻显示，见 render()。
         int q = state.queuedCount();
-        String qs = q > 0 ? " · 已排队 " + q + " 条" : "";
         // 尚未送达模型的插话条数。这是插话唯一的实时反馈——回显那行刻意不写送达状态（scrollback
         // 里的行改不了，会永远停在错的状态上），送没送出去全看这里。
         // ⚠ 空串必须判：不判会渲染出一段悬空的 " · "（同 qs 的既有纪律）。
         int ij = onSubmit.pendingInterjections();
-        String ijs = ij > 0 ? " · 插话 " + ij + " 条" : "";
+        // 「Ctrl+Z 撤回」提示只写一处：有插话时写在插话段上（撤回先插话、后排队）；插话空了才轮到排队段。
+        // 两段都写会把状态行无谓地撑长，窄终端下挤掉的是「Esc 取消」这些更要紧的键位提示。
+        String qs = q > 0 ? " · 已排队 " + q + " 条" + (ij == 0 ? " · Ctrl+Z 撤回" : "") : "";
+        String ijs = ij > 0 ? " · 插话 " + ij + " 条 · Ctrl+Z 撤回" : "";
         String notice = state.notice();
         // 空闲但仍有已取消子 agent 在收尾：给提示，避免「消息静默入队、无转轮」被误判为卡死（见 busy()/drainingSubagentsHint）。
         // ⚠ 必须算在 notice 判定之前：它也是一条动态信息，不能被 notice 盖掉。
