@@ -7,6 +7,7 @@ import io.github.javaside.springai.codetui.agent.goal.GoalManager;
 import io.github.javaside.springai.codetui.agent.goal.GoalPhase;
 import io.github.javaside.springai.codetui.agent.goal.GoalStateSnapshot;
 import io.github.javaside.springai.codetui.agent.goal.GoalVerdict;
+import io.github.javaside.springai.codetui.agent.goal.PauseReason;
 import io.github.javaside.springai.codetui.agent.seam.SubmitHandler;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code /goal} 命令面 + 状态栏 leading 指示 + 面板（Task 10）。
+ * {@code /goal} 命令面 + 状态栏 leading 指示 + 面板（Task 10），以及 {@code /goal-pause} / {@code /goal-resume} /
+ * {@code /goal-stop} 三条命令（暂停·恢复 spec §3.1–§3.4）。
  *
  * <p>断言一律是「含某某子串」级别的<b>行为断言</b>（计划 T10 ruling：文案以实现为准）——
  * 钉的是「该说的说了、该挡的挡了、状态机真的动了」，不钉逐字文案。
@@ -33,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 其余全部走接口默认实现——与生产同一条状态机代码路径，测的才不是镜像。
  * 面板正文测试直接喂手工构造的 {@link GoalStateSnapshot}（快照是公共 record），
  * 因为 Manager 的 recentTraces 投影尚未接线（Task 5 起 deferred），真 Manager 永远吐空轨迹。
+ * 忙碌态照 {@code CodeTuiViewCancelNoticeTest}：{@code s.onTurnStarted(1)} 置在飞、取消后断 {@code isIdle()}。
  */
 class CodeTuiViewGoalCommandTest {
 
@@ -80,18 +83,110 @@ class CodeTuiViewGoalCommandTest {
     }
 
     @Test
-    @DisplayName("/goal 后跟空白：不出面板、不 activate，给 notice 且 phase 不变")
-    void blankConditionRejectedWithNotice(@TempDir Path root) {
-        ConversationState s = new ConversationState();
-        GoalHandler h = new GoalHandler();
+    @DisplayName("裸 /goal（INACTIVE）：多行用法进 scrollback，不再是一行 notice")
+    void bareGoalWhenInactivePrintsUsageBlockNotNotice(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
         CodeTuiView v = new CodeTuiView(s, h, root);
-
-        submit(v, "/goal    ");          // strip 后即裸 "/goal"，rest 为空
-
-        assertEquals(GoalPhase.INACTIVE, h.gm.phase(), "空白条件不得 activate");
-        assertFalse(s.notice().isEmpty(), "应给用法提示，实际：\"" + s.notice() + "\"");
+        submit(v, "/goal    ");
+        assertEquals(GoalPhase.INACTIVE, h.gm.phase());
+        assertEquals("", s.notice(), "用法走 scrollback，不再是一行 notice");
         List<String> lines = drain(s);
-        assertTrue(lines.isEmpty(), "INACTIVE 不该铺开面板正文，实际：" + lines);
+        for (String needle : List.of("/goal <条件>", "/goal-pause", "/goal-resume", "/goal-stop")) {
+            assertTrue(anyContains(lines, needle), "用法块缺 " + needle + "：" + lines);
+        }
+    }
+
+    @Test
+    void pauseCancelsInFlightTurnEvenWhenUserTurn(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("g");                       // goal RUNNING，在飞的是用户回合（模拟：用户刚发了一条消息）
+        s.onTurnStarted(1);
+        assertFalse(s.isIdle(), "前置：回合在飞");
+        submit(v, "/goal-pause");
+        assertTrue(s.isIdle(), "真停：在飞回合一并取消");
+        assertEquals(GoalPhase.PAUSED, h.gm.phase());
+        assertEquals(PauseReason.COMMAND, h.gm.snapshot().pauseReason());
+        assertTrue(s.notice().contains("/goal-resume") && s.notice().contains("/goal-stop"), s.notice());
+    }
+
+    @Test
+    void pauseOutsideRunningOnlyNoticesAndKeepsTurn(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        s.onTurnStarted(1);
+        submit(v, "/goal-pause");                 // INACTIVE：不动回合
+        assertFalse(s.isIdle(), "非 RUNNING 不得取消在飞回合");
+        assertTrue(s.notice().contains("尚未设定"), s.notice());
+        h.gm.activate("g");
+        h.gm.onVerdict(h.gm.currentEpoch(), new GoalVerdict(GoalVerdict.Outcome.SATISFIED, "全绿", false, null, "raw"));   // 终态（ui 包测试调不到包内 terminate）
+        submit(v, "/goal-pause");
+        assertTrue(s.notice().contains("已结束") && s.notice().contains("SATISFIED"), s.notice());
+        h.gm.activate("g2"); h.gm.pauseByCommand();
+        submit(v, "/goal-pause");
+        assertTrue(s.notice().contains("已暂停") && s.notice().contains("COMMAND") && s.notice().contains("/goal-resume"), s.notice());
+    }
+
+    @Test
+    void resumeNoticeByPhaseAndSuccess(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        submit(v, "/goal-resume");
+        assertTrue(s.notice().contains("尚未设定"), s.notice());
+        h.gm.activate("g");
+        submit(v, "/goal-resume");
+        assertTrue(s.notice().contains("正在运行"), s.notice());
+        h.gm.pauseByCommand();
+        submit(v, "/goal-resume");
+        assertEquals(GoalPhase.RUNNING, h.gm.phase());
+        assertTrue(h.gm.hasAutoTurnPending(), "resume 立刻排自动轮");
+        assertTrue(s.notice().contains("已恢复"), s.notice());
+    }
+
+    @Test
+    void menuBareGoalFirstAndTabCompletesPause(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("g");
+        v.setInputForTest("/goal"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));   // 菜单首个匹配须是裸 /goal
+        assertEquals(GoalPhase.RUNNING, h.gm.phase(), "/goal 必须排在 /goal-pause 之前，否则回车误选暂停");
+        List<String> lines = drain(s);
+        assertTrue(anyContains(lines, "◎ goal：g") && anyContains(lines, "/goal-pause") && anyContains(lines, "/goal-stop"),
+                "RUNNING 面板末尾列可用操作：" + lines);
+        v.setInputForTest("/goal-p"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.TAB)); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.PAUSED, h.gm.phase(), "Tab 补全出 /goal-pause 并执行");
+        assertEquals(PauseReason.COMMAND, h.gm.snapshot().pauseReason());
+    }
+
+    @Test
+    void pausedPanelListsResume(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("g"); h.gm.pauseByCommand();
+        submit(v, "/goal");
+        List<String> lines = drain(s);
+        assertTrue(anyContains(lines, "PAUSED(COMMAND)") && anyContains(lines, "/goal-resume") && anyContains(lines, "/goal-stop"), lines.toString());
+    }
+
+    @Test
+    void stopCommandAndAliasesClear(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        for (String cmd : List.of("/goal-stop", "/goal stop", "/goal clear")) {
+            h.gm.activate("目标 " + cmd);
+            submit(v, cmd);
+            assertEquals(GoalPhase.CLEARED, h.gm.phase(), cmd);
+            assertTrue(anyContains(drain(s), "已清除"), cmd);
+        }
+    }
+
+    @Test
+    void helpListsAllGoalCommands(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        submit(v, "/help");
+        List<String> lines = drain(s);
+        assertEquals(4, lines.stream().filter(l -> l.strip().startsWith("/goal")).count(), lines.toString());
     }
 
     @Test

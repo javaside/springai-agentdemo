@@ -18,11 +18,14 @@ import io.github.javaside.springai.codetui.agent.seam.SubmitHandler;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.session.Session;
 import reactor.core.Disposable;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -416,5 +419,79 @@ class CodeTuiViewGoalSlotTest {
         await(() -> h.evaluator.calls > callsAfterResume,
                 "暂停恢复后的轮次要重新评估（起评在 runner 线程，轮询等它记上账）");
         assertEquals(GoalPhase.RUNNING, h.gm.phase(), "评估重开不改相位");
+    }
+
+    // ── /goal-pause · /goal-resume 命令（暂停·恢复 spec §3.3 / §3.4 / §3.5） ──────────
+
+    @Test
+    void resumeViaCommandDispatchesExactlyOnce(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        ConversationState s = new ConversationState();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        v.setInputForTest("/goal 目标"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        v.tickForTest();                                        // 首轮自动轮
+        assertEquals(1, h.submitted.size());
+        v.tickForTest();                                        // 评估在飞（GatedEvaluator 阻塞在 gate）
+        v.setInputForTest("/goal-pause"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.PAUSED, h.gm.phase());
+        v.setInputForTest("/goal-resume"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.RUNNING, h.gm.phase());
+        v.tickForTest();
+        assertEquals(2, h.submitted.size(), "resume 后恰派一个自动轮");
+        v.tickForTest();
+        assertEquals(2, h.submitted.size(), "不得重复派发");
+    }
+
+    @Test
+    void resumeWhileBusyWaitsForIdleThenDispatchesOnce(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        ConversationState s = new ConversationState();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("g");
+        s.onTurnStarted(1);                                     // 在飞回合
+        v.setInputForTest("/goal-pause"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertTrue(s.isIdle(), "pause 取消在飞回合");
+        s.onTurnStarted(1);                                     // 模拟取消尚未收尾（后台仍忙）
+        v.setInputForTest("/goal-resume"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.RUNNING, h.gm.phase());
+        assertTrue(h.gm.hasAutoTurnPending());
+        v.tickForTest();                                        // busy：goal 槽不跑（UI 线程空闲批红线）
+        assertEquals(0, h.submitted.size(), "忙碌时不得派发");
+        s.onTurnComplete(1);                                    // 取消收尾完成 → IDLE
+        v.tickForTest();
+        assertEquals(1, h.submitted.size(), "空闲批派发恰一次");
+        v.tickForTest();
+        assertEquals(1, h.submitted.size(), "不得重复派发");
+    }
+
+    @Test
+    void restoredPausePrintsNoTransitionLine(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        ConversationState s = new ConversationState();
+        // 读 RecordingSink 而非 s.pollPending()：tickForTest 跑的是一整批，批内 pending→输出队列→sink 一口吞完，
+        // 批后再排 pending 恒为空（实测：简报原写法两段断言都读不到任何行，永真/永假）。本文件一行式总结用例同法。
+        RecordingSink sink = new RecordingSink();
+        CodeTuiView v = new CodeTuiView(s, h, root, sink);
+        io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo =
+                new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(root);
+        repo.saveIfAbsent(Session.builder().id("s1").createdAt(Instant.now()).expiresAt(null).build());
+        h.gm.bindSession(null, repo, () -> "s1");
+        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState snap =
+                new io.github.javaside.springai.codetui.agent.goal.GoalPersistentState(
+                        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.VERSION, "上次的目标",
+                        GoalPhase.RUNNING, null, 2, 0, 0, 0, 0, "", "", "", Instant.now(), 0, List.of(), List.of());
+        Session cur = repo.findById("s1");
+        repo.save(Session.builder().id("s1").createdAt(cur.createdAt()).expiresAt(null)
+                .metadata(Map.of(io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.METADATA_KEY, snap.toJson())).build());
+        assertTrue(h.gm.restoreFrom("s1"));                     // 等价 -c 恢复
+        assertEquals(GoalPhase.PAUSED, h.gm.phase(), "前置：恢复出 PAUSED");
+        assertEquals(io.github.javaside.springai.codetui.agent.goal.PauseReason.RESTORED, h.gm.snapshot().pauseReason());
+        v.tickForTest();
+        assertTrue(sink.lines.stream().noneMatch(l -> l.contains("◎ goal 已暂停")),
+                "RESTORED 不走变迁总结行（提示行归 replayHistory），实际：" + sink.lines);
+        // 对照：命令暂停照常打总结行
+        h.gm.resume(); h.gm.pauseByCommand();
+        v.tickForTest();
+        assertTrue(sink.lines.stream().anyMatch(l -> l.contains("◎ goal 已暂停（COMMAND）")), "对照：COMMAND 暂停应有总结行：" + sink.lines);
     }
 }
