@@ -29,4 +29,27 @@ class ConversationStateQueueTest {
 
         assertNull(s.pollQueued(), "队列空时返回 null");
     }
+
+    // ── Ctrl+Z 撤回最后一条排队（takeLastQueued） ──
+
+    @Test
+    void takeLastQueued_returnsNewestWithSkill_andKeepsFifoForRest() {
+        ConversationState s = new ConversationState();
+        s.enqueue("消息A", "skill-a");
+        s.enqueue("消息B", null);
+        s.enqueue("消息C", "skill-c");
+
+        ConversationState.Queued last = s.takeLastQueued();
+        assertEquals("消息C", last.text());
+        assertEquals("skill-c", last.skill(), "skill 随消息一起回来，撤回后要重新挂到 pendingSkill");
+        assertEquals(2, s.queuedCount());
+        assertEquals("消息A", s.pollQueued().text(), "剩余仍按 FIFO 出队");
+    }
+
+    @Test
+    void takeLastQueued_emptyReturnsNull() {
+        ConversationState s = new ConversationState();
+        assertNull(s.takeLastQueued());
+        assertEquals(0, s.queuedCount());
+    }
 }

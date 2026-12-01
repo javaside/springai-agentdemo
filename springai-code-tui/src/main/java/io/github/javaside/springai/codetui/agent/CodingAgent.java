@@ -1330,6 +1330,12 @@ public final class CodingAgent implements SubmitHandler {
         return interjections == null ? List.of() : interjections.drainForRefill();
     }
 
+    /** Ctrl+Z 撤回最后一条<b>未送达</b>的插话（只退一步）；无队列的桩路径退化为 empty。 */
+    @Override
+    public java.util.Optional<String> takeBackLastInterjection() {
+        return interjections == null ? java.util.Optional.empty() : interjections.takeLastPending();
+    }
+
     /**
      * 未送达插话的快照，供输入框上方的面板每次 render 读取。
      *

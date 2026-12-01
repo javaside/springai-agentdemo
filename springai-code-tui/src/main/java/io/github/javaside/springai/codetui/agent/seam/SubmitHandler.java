@@ -18,6 +18,7 @@ import io.github.javaside.springai.codetui.ui.update.UiChangeListener;
 import reactor.core.Disposable;
 
 import java.util.List;
+import java.util.Optional;
 
 /** 提交一次对话，返回可取消句柄。CodingAgent 实现它；骨架期用回显桩实现（返回 null）。 */
 public interface SubmitHandler {
@@ -301,6 +302,15 @@ public interface SubmitHandler {
      * {@code handleComplete} 根本不跑，不还给用户那句话就凭空消失。
      */
     default List<String> takeBackInterjections() { return List.of(); }
+
+    /**
+     * Ctrl+Z 撤回<b>最后一条未送达</b>的插话，调用方回填输入框而非丢弃。
+     *
+     * <p>与 {@link #takeBackInterjections} 的分工：那个是 Esc 的「都别跑了」（整回合取消、含已送达的全交还）；
+     * 这个是「刚才那句不算」——只退一步，且只退未送达的，已送达那条归补历史。
+     * 默认 empty（桩），便于回显桩/测试桩省略。
+     */
+    default Optional<String> takeBackLastInterjection() { return Optional.empty(); }
 
     /**
      * 未送达插话的<b>非破坏性</b>快照，供输入框上方的面板每次 render 读取（形状同排队面板）。

@@ -194,6 +194,29 @@ public final class Interjections implements UiChangeSource {
     }
 
     /**
+     * 撤回<b>最后一条未送达</b>的插话（Ctrl+Z）：调用方把它回填输入框，不是丢弃。
+     *
+     * <p><b>只动 {@code pending}</b>，与 {@link #takePendingOnly} 同一条边界：{@code delivered} 已随 prompt
+     * 送达——模型看过了、屏幕上也打了送达行——「撤回」它既收不回来，又会和 {@link #takeForHistory}
+     * 补历史抢同一句话；{@code anchorToolCallId} 与 delivered 绑定，一并不动。
+     *
+     * <p>与 Esc 的 {@link #drainForRefill} 的分工：Ctrl+Z 是「刚才那句不算」，只退一步；
+     * Esc 才是「都别跑了」——整回合取消、含已送达的全交还。
+     *
+     * <p>空队列 no-op：返回 empty、不通知、不推进版本。
+     */
+    public Optional<String> takeLastPending() {
+        String last;
+        long version = 0L;
+        synchronized (this) {
+            last = pending.pollLast();
+            if (last != null) version = changed();   // 空队列 no-op：不通知、不推版本
+        }
+        publish(version);
+        return Optional.ofNullable(last);
+    }
+
+    /**
      * Esc 取消回合时把插话取走——调用方<b>回填输入框</b>，不是丢弃。
      *
      * <p>按 Esc 通常正是「别跑了，听我的」，那句话不该跟着一起没。旧的排队队列在 Esc 时

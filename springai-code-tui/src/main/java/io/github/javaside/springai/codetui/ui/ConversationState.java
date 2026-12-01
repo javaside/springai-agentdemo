@@ -404,6 +404,22 @@ public final class ConversationState implements AgentListener, UiChangeSource {
         return value;
     }
 
+    /**
+     * 撤回最后一条排队消息（Ctrl+Z）：{@link #pollQueued} 的镜像，只是从<b>队尾</b>取——
+     * 「最后一条」= 最晚会被听见的那条。skill 随消息一起带出，调用方回填输入框时重新挂上。
+     * 空队列 no-op（返回 null、不通知）。
+     */
+    public Queued takeLastQueued() {
+        Queued value;
+        Change change = null;
+        synchronized (this) {
+            value = queued.pollLast();
+            if (value != null) change = changed(UiDirty.VIEW | UiDirty.CONTROL);   // 空队列 pollLast 是 no-op
+        }
+        publish(change);
+        return value;
+    }
+
     public synchronized int queuedCount() { return queued.size(); }
 
     public void clearQueued() {

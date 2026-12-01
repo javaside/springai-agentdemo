@@ -54,6 +54,43 @@ class InterjectionsTest {
         assertEquals(List.of("改用方案 B"), q.drainForRefill());
     }
 
+    // ── Ctrl+Z 撤回最后一条未送达（takeLastPending） ──
+
+    @Test
+    @DisplayName("takeLastPending 取最后一条，其余保序")
+    void takeLastPendingTakesNewestAndKeepsOrder() {
+        Interjections q = new Interjections();
+        q.offer("第一句");
+        q.offer("第二句");
+        q.offer("第三句");
+        long before = q.uiVersion();
+        assertEquals(java.util.Optional.of("第三句"), q.takeLastPending());
+        assertEquals(List.of("第一句", "第二句"), q.pendingSnapshot());
+        assertTrue(q.uiVersion() > before, "真实变化要推版本（面板刷新靠它）");
+    }
+
+    @Test
+    @DisplayName("takeLastPending 空队列 no-op：empty 且不推版本")
+    void takeLastPendingEmptyIsNoOp() {
+        Interjections q = new Interjections();
+        long before = q.uiVersion();
+        assertEquals(java.util.Optional.empty(), q.takeLastPending());
+        assertEquals(before, q.uiVersion());
+    }
+
+    @Test
+    @DisplayName("takeLastPending 不碰 delivered 与锚：已送达的仍归补历史")
+    void takeLastPendingLeavesDeliveredAndAnchor() {
+        Interjections q = new Interjections();
+        q.offer("已送达的");
+        q.drainForInjection("call-1");                    // pending → delivered，锚 call-1
+        q.offer("还没送的");
+        assertEquals(java.util.Optional.of("还没送的"), q.takeLastPending());
+        Interjections.Delivered d = q.takeForHistory().orElseThrow();
+        assertEquals("已送达的", d.text(), "已送达那条不得被撤回吞掉");
+        assertEquals("call-1", d.anchorToolCallId(), "锚随 delivered 原样保留");
+    }
+
     // ── 面板快照 ──
 
     /** 面板每帧都要读它，读完队列还得在——这是它与 takePendingOnly 的全部区别。 */
