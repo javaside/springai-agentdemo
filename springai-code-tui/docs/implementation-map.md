@@ -1349,23 +1349,35 @@ record）。设计稿：[2026-09-23 基线](../../docs/superpowers/specs/2026-09
   清零、置 `autoTurnPending`，下一空闲批的 goal 槽走 `takeAutoTurn` 派自动轮（目标 / 上轮结论 / 进度账本
   三段脚手架）。`/goal-stop` 与隐藏别名 `/goal stop`/`clear` 共用 `clearGoal()`。裸 `/goal` →
   `printGoalPanel` 全走 `pushInfo`：INACTIVE 打用法块、非 INACTIVE 面板末尾按相位列可用操作；
-  `goalNoticeIfTransitioned` 对 RESTORED 不打变迁行（回放头部已有一行，避免双份）。
+  `goalNoticeIfTransitioned` 对 RESTORED 不打变迁行（回放头部已有一行，避免双份），且其差分基线由
+  `seedGoalNoticeBaseline()` 在 **View 构造末尾**与 **`switchToSession` 步骤 7 之后**各播种一次——`-c` / `/resume` /
+  `/fork` 落到 View 手上的 goal 是「已经在那里」的相位（`-c` 在 `new View` 之前就 `restoreFrom`），不播种则
+  终态会话首批必打「◎ goal 终态：…」（spec §3.5：终态不打印、面板可查），且上一会话恰为同终态时又不打。
 - **落盘 / 恢复**：`GoalManager.publish` 每次真实状态变化后、listener 通知完，锁外调 `persistIfBound()`——
   锁内 `captureLocked()` 取 `GoalPersistentState`（JSON，带 `"v":1`），独立的 `persistLock` 把
   「取快照 → `findById` → 改 metadata → `save`」整体串行（锁序 persistLock → this，防旧覆盖新）；INACTIVE
   一律不写不删键（堵 `switchContext` 三步非原子窗口里迟到落盘抹掉目标会话快照）；Session 不存在走 debug
   跳过（全新会话首轮结束前无 Session 是常态，不是错误）；仓库异常只 warn 不抛。键
   `Session.metadata()["codetui.goal"]`。`restoreFrom(sid)`：无键 → INACTIVE；坏 JSON → warn + INACTIVE；
-  非终态 → 一律 `PAUSED(RESTORED)`（不自动续跑，换代让旧在途评估作废）；终态原样。token 结转
-  `carriedSpent`，`spentLocked() = carriedSpent + max(0, Δ)`（Δ 钳 ≥0，防换会话归零产生的负增量吃掉结转）。
+  条件空白 / **超 4000 字符** / history·evalTraces 含 null 元素 → warn + 整份拒收（锁外分诊，状态零变更）；
+  非终态 → 一律 `PAUSED(RESTORED)`（不自动续跑，换代让旧在途评估作废）；终态原样。`applyLocked` 锁内对
+  可钳制的越界字段就地钳：`turnsUsed` ≥0、两个 deque 只灌最后 8 条（手改文件不得让 prompt 无界增长）。
+  token 结转 `carriedSpent`，`spentLocked() = carriedSpent + max(0, Δ)`（Δ 钳 ≥0，防换会话归零产生的负增量吃掉结转）。
   RESTORED 态下 `onUserDispatch` 早返回：发普通消息不算恢复，只认 `/goal-resume`。
-- **换会话接线**：`CodingAgent.switchContext(target)` = `goalManager.reset()` → 换 id → 清用量 / 权限规则 /
-  插话 / todo → 末尾 `restoreFrom(this.sessionId)`。顺序不可反：reset 在换 id 前，迟到落盘才不会写到目标
-  会话；restoreFrom 在 `usageAccumulator.reset()` 后，预算基线才取在归零之后。`clearContext()` =
+- **换会话接线**：`CodingAgent.switchContext(target)` = `goalManager.reset()`（已 INACTIVE 时 no-op、不推版本）→ 换 id →
+  清用量 / 权限规则 / 插话 / todo → 末尾 `restoreFrom(this.sessionId)`。顺序不可反：reset 在换 id 前，迟到落盘才不会
+  写到目标会话；restoreFrom 在 `usageAccumulator.reset()` 后，预算基线才取在归零之后。`clearContext()` =
   `switchContext(newId)`：新会话 INACTIVE、旧会话快照原样保留给 `/resume`。`-c` 路径在
   `CodeTuiApplication`：`assemble` 后 `restoreFrom(sessionId)`，结果交
   `ConversationState.replayHistory(…, restored)` 打「上次会话有未完成的 goal：…」提示行（无快照有痕迹仍
-  「已失效」）。headless `-p` 不接 goal 线，不调 restoreFrom。
+  「已失效」；回放正文为空但 RESTORED 提示在场时仍打头行 + 提示行 + 尾行，其余情形空正文照旧不打）。headless `-p`
+  不接 goal 线，不调 restoreFrom。
+- **测试覆盖口径**：`-c` 启动路径的两行接线（`CodeTuiApplication` → `restoreFrom` → `replayHistory`）无直接单测
+  （main 需 provider），由 `CodeTuiViewGoalSlotTest.restoredPausePrintsNoTransitionLine`（RESTORED 不打变迁行）+
+  `restoredTerminalPrintsNoTerminalLineOnFirstBatch`（终态首批不打终态行，先 `restoreFrom` 再构造 View 等价 `-c`）+
+  `HistoryReplayTest`（三参 `replayHistory` 分诊）等价覆盖；`/resume` / `/fork` 共用的 `switchToSession` 由
+  `CodeTuiViewSessionsPanelTest.enterResumeRestoresGoalAndPrintsHint` 与 `CodeTuiViewGoalSlotTest.switchedToTerminalSessionPrintsNoTerminalLine`
+  覆盖。
 
 ---
 
