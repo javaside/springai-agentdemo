@@ -347,18 +347,24 @@ public final class ConversationState implements AgentListener, UiChangeSource {
      *       → 原「已失效」提示：这是旧版本会话（goal 尚未落盘的年代）或快照损坏的兜底——不说清楚，
      *       用户会一直等一个永远不会来的自动轮。无痕迹则什么都不打。</li>
      * </ul>
+     *
+     * <p><b>恢复提示行不受回放正文为空影响</b>（终审 Minor #2）：历史只剩 SYSTEM 消息 / 事件表为空时
+     * {@code toReplayLines} 给出空正文，但 goal 就在那儿等 {@code /goal-resume}——提示行若跟着正文一起被早返回吞掉，
+     * 面板之外再无入口能发现它。故 RESTORED 提示行在场时即使正文为空也走完整结构（头行 + 提示行 + 尾行）；
+     * 其余情形（无快照 / 终态）正文为空仍什么都不打——每次 {@code -c} 打开空会话不该凭空多出头尾两行。
      */
     public void replayHistory(List<Message> messages, String header, GoalStateSnapshot restoredGoal) {
         List<OutputLine> body = HistoryReplay.toReplayLines(messages);
-        if (body.isEmpty()) return;
+        boolean restoredHint = restoredGoal != null && restoredGoal.phase() == GoalPhase.PAUSED
+                && restoredGoal.pauseReason() == PauseReason.RESTORED;
+        if (body.isEmpty() && !restoredHint) return;
         List<String> lastTodo = HistoryReplay.lastTodoSnapshot(messages);
         boolean goalTraces = HistoryReplay.hasGoalTraces(messages);
         Change change;
         synchronized (this) {
             pending.add(new OutputLine("↺ " + header + "（" + HistoryReplay.userTurns(messages) + " 轮对话）",
                     OutputLine.Kind.INFO));
-            if (restoredGoal != null && restoredGoal.phase() == GoalPhase.PAUSED
-                    && restoredGoal.pauseReason() == PauseReason.RESTORED) {
+            if (restoredHint) {
                 // 条件与轮次取自快照而非历史：历史里的「目标：」行只是 prompt 正文，轮次更只在 Manager 状态机里。
                 pending.add(new OutputLine("上次会话有未完成的 goal：" + restoredGoal.condition()
                         + "（" + restoredGoal.turnsUsed() + "/" + GoalText.limitText(restoredGoal.maxTurns()) + " 轮）"

@@ -244,4 +244,31 @@ class GoalManagerPauseResumeTest {
         return appender.list.stream().map(ILoggingEvent::getFormattedMessage)
                 .filter(m -> m.contains("已重置")).toList();
     }
+
+    /**
+     * 终审 Minor #4：已 INACTIVE 时 {@code reset()} 是 no-op——不推 {@code uiVersion}、不 publish。修前每次
+     * {@code /clear}、{@code /resume} 到无 goal 的会话都白推一版、白唤醒一次 UI（落盘虽被 INACTIVE 门挡住），
+     * 与本类「no-op 不推版本」口径（pauseByCommand / resume / onUserDispatch 同款断言）不一致。
+     * 状态/返回值杀不掉这条变异（INACTIVE 上 reset 前后状态相同），只能钉版本号与 listener 调用次数。
+     * 对照：真有 goal 时 reset 照常推版本并通知（行为不变）。
+     */
+    @Test void resetOnInactiveIsNoOpWithoutVersionBumpOrPublish() {
+        GoalManager gm = new GoalManager(cfg(), null);
+        java.util.concurrent.atomic.AtomicInteger notified = new java.util.concurrent.atomic.AtomicInteger();
+        gm.setUiChangeListener(bits -> notified.incrementAndGet());
+        long v = gm.uiVersion();
+        gm.reset();                                           // INACTIVE：没有 goal 可重置
+        assertEquals(v, gm.uiVersion(), "INACTIVE 上 reset 不推版本");
+        assertEquals(0, notified.get(), "INACTIVE 上 reset 不 publish");
+        gm.reset();                                           // 重复：同样静默
+        assertEquals(v, gm.uiVersion(), "INACTIVE 上重复 reset 仍不推版本");
+
+        gm.activate("g");                                     // 对照：有 goal 时行为不变
+        long v2 = gm.uiVersion();
+        int n2 = notified.get();
+        gm.reset();
+        assertEquals(GoalPhase.INACTIVE, gm.phase());
+        assertTrue(gm.uiVersion() > v2, "有 goal 时 reset 推版本");
+        assertTrue(notified.get() > n2, "有 goal 时 reset 通知 UI");
+    }
 }

@@ -324,8 +324,8 @@ public final class GoalManager implements UiChangeSource {
     }
 
     /**
-     * 换会话前回到 INACTIVE：无条件清 condition/pauseReason/pending/deadline/evalInFlight 并换代
-     * （旧代在途评估的迟到回调按 epoch 作废）。<b>不落盘</b>（Task 2 兑现）：旧会话的快照须原样保留
+     * 换会话前回到 INACTIVE：有 goal（phase≠INACTIVE）时清 condition/pauseReason/pending/deadline/evalInFlight 并换代
+     * （旧代在途评估的迟到回调按 epoch 作废）；已 INACTIVE 时 no-op（见下）。<b>不落盘</b>（Task 2 兑现）：旧会话的快照须原样保留
      * ——它可能正 PAUSED 等着 {@code /goal-resume} 回来恢复，这里若写 CLEARED 会把它抹掉（spec §3.5）。
      *
      * <p>轮次/四族计数/滚动记录/轨迹/账本等其余 goal 字段<b>一并清零</b>：INACTIVE 下它们本不该
@@ -333,12 +333,17 @@ public final class GoalManager implements UiChangeSource {
      * 残影——不该靠「后面总有人会覆写」活着，回到 INACTIVE 就是一个干净的 INACTIVE。
      * INFO 日志只在原本有 goal（phase≠INACTIVE）时打：换会话会无条件调到这里，无 goal 的会话是常态，
      * 此时并没有「旧会话快照」可保留，刷出来只会失真。
+     *
+     * <p><b>已 INACTIVE 时直接返回</b>（终审 Minor #4）：不推版本、不 publish、不打日志——与本类「no-op 不推版本」
+     * 口径（{@link #pauseByCommand} / {@link #resume} / {@link #onUserDispatch}）一致。{@code /clear} 与 {@code /resume}
+     * 到无 goal 的会话是常态路径，修前每次都白推一版、白唤醒一次 UI。可以早返回而不漏清理，是因为 INACTIVE
+     * 只有两处来路——初态、与本方法从非 INACTIVE 清过来——两处字段都已是干净的；{@link #restoreFrom} 对 INACTIVE
+     * 快照在分诊阶段就拒收，不会经 {@link #applyLocked} 带进脏字段。
      */
     public void reset() {
         long version;
-        boolean wasActive;
         synchronized (this) {
-            wasActive = phase != GoalPhase.INACTIVE;   // 锁内捕获：锁外读字段会与并发 activate/reset 竞态
+            if (phase == GoalPhase.INACTIVE) return;   // 锁内判：锁外读字段会与并发 activate 竞态
             phase = GoalPhase.INACTIVE;
             pauseReason = null;
             condition = null;
@@ -351,7 +356,7 @@ public final class GoalManager implements UiChangeSource {
             version = changed();
         }
         publish(version);
-        if (wasActive) log.info("goal 已重置（换会话），旧会话快照保留");
+        log.info("goal 已重置（换会话），旧会话快照保留");
     }
 
     /**
@@ -967,6 +972,13 @@ public final class GoalManager implements UiChangeSource {
             log.warn("goal 快照条件为空（session={}），按无 goal 处理", sessionId);
             return false;
         }
+        if (s.condition().length() > MAX_CONDITION_LENGTH) {
+            // activate 对超长条件是抛 IAE 拒收（见 activate）；文件后门不能反过来放行——超长 condition 每轮都进
+            // 自动轮 prompt 与评估器输入。锁外分诊、整份作废，与 null 元素同一口径。
+            log.warn("goal 快照条件超长（session={}，{} 字符 > 上限 {}），按坏快照处理",
+                    sessionId, s.condition().length(), MAX_CONDITION_LENGTH);
+            return false;
+        }
         if (hasNullElement(s.history()) || hasNullElement(s.evalTraces())) {
             // 必须在 applyLocked 之前拦：ArrayDeque.addLast(null) 会 NPE，留到锁内才炸的话 condition/轮次/
             // 计数已被覆盖了一半，异常还会从 -c 启动路径逃出去。坏快照一律整份作废（锁外、零变更）。
@@ -1001,10 +1013,16 @@ public final class GoalManager implements UiChangeSource {
      * <p><b>前置条件</b>：{@code s.history()} / {@code s.evalTraces()} 不含 null <b>元素</b>（列表本身为 null 可以，
      * 下面兜成空）——{@code ArrayDeque.addLast(null)} 会 NPE，而那时 condition/轮次/计数已经写了一半。这道门由
      * {@link #restoreFrom} 在锁外分诊阶段用 {@link #hasNullElement} 把守；锁内只写字段，不重复校验。
+     *
+     * <p><b>字段级 sanity</b>（终审 Minor #3）：文件是手改得着的，锁内对「越界但可钳制」的值就地钳——
+     * {@code turnsUsed} 钳 ≥0（负轮次让面板 N/M 与 MAX_TURNS 决策点失真）；{@code history} / {@code evalTraces}
+     * 只灌<b>最后</b> {@value #MAX_HISTORY} / {@value #MAX_TRACES} 条（FIFO 口径：最新在尾、丢最旧，与运行期
+     * {@code pollFirst} 同语义）——运行期两个 deque 从不超限，恢复若原样灌入，超长滚动记录会让每轮自动轮 prompt /
+     * 评估器输入无界增长。超长 condition 不在此列：那是整份拒收（锁外分诊，{@link #restoreFrom}）。
      */
     void applyLocked(GoalPersistentState s) {
         condition = s.condition();
-        turnsUsed = s.turnsUsed();
+        turnsUsed = Math.max(0, s.turnsUsed());
         stalledStreak = s.stalledStreak();
         errorStreak = s.errorStreak();
         evalFailures = s.evalFailures();
@@ -1014,9 +1032,9 @@ public final class GoalManager implements UiChangeSource {
         lastSummary = Objects.requireNonNullElse(s.lastSummary(), "");
         activatedAt = s.activatedAt();
         history.clear();
-        for (GoalTurnRecord r : Objects.requireNonNullElse(s.history(), List.<GoalTurnRecord>of())) history.addLast(r);
+        for (GoalTurnRecord r : tailOf(s.history(), MAX_HISTORY)) history.addLast(r);
         evalTraces.clear();
-        for (GoalStateSnapshot.GoalEvalTrace t : Objects.requireNonNullElse(s.evalTraces(), List.<GoalStateSnapshot.GoalEvalTrace>of())) {
+        for (GoalStateSnapshot.GoalEvalTrace t : tailOf(s.evalTraces(), MAX_TRACES)) {
             evalTraces.addLast(t);
         }
         if (s.phase().isTerminal()) {
@@ -1047,6 +1065,15 @@ public final class GoalManager implements UiChangeSource {
             if (e == null) return true;
         }
         return false;
+    }
+
+    /**
+     * 列表的最后 {@code n} 条（{@code n} ≥ 大小时整份；{@code null} 列表当空）——{@link #applyLocked} 灌入有界 deque
+     * 用的 FIFO 截断。直接 {@code subList} 视图即可：调用方只遍历一次、不持有，Jackson 反序列化出的是 ArrayList。
+     */
+    private static <T> List<T> tailOf(List<T> list, int n) {
+        if (list == null || list.isEmpty()) return List.of();
+        return list.subList(Math.max(0, list.size() - n), list.size());
     }
 
     /**

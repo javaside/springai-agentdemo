@@ -510,6 +510,9 @@ public final class CodeTuiView extends InlineApp {
                 CONTEXT_USAGE_DEBOUNCE,
                 () -> coordinator.onUiChanged(UiDirty.VIEW));
         bindChangeSources();
+        // -c 启动的 goal 恢复发生在 View 构造之前（CodeTuiApplication：restoreFrom → replayHistory → new View）：
+        // 此刻 goal 可能已经是恢复出来的 PAUSED(RESTORED) 或终态，首批差分的基线必须从这里起算（见方法注释）。
+        seedGoalNoticeBaseline();
     }
 
     /**
@@ -3095,6 +3098,33 @@ public final class CodeTuiView extends InlineApp {
     private PauseReason lastGoalPauseReason;
 
     /**
+     * 把变迁差分的基线播种成<b>此刻</b>的 goal 快照（{@link #goalNoticeIfTransitioned} 的对照起点）。只在 UI 线程调
+     * （构造线程 / 输入事件线程），读一次锁内快照即可。
+     *
+     * <p><b>为什么需要</b>（终审 Important #1）：{@code -c} 启动在 View 构造<b>之前</b>就 {@code restoreFrom}
+     * （{@code CodeTuiApplication}：assemble → restoreFrom → replayHistory → new View），{@code /resume} / {@code /fork}
+     * 则在 {@link #switchToSession} 里换到目标会话的 goal——两条路径落到 View 手上的都是一个<b>已经在那里</b>的相位，
+     * 不是用户在本界面里做出来的变迁。不播种则基线停在 null / 上一个会话的相位，首批差分必为真：恢复出终态就打一行
+     * 「◎ goal 终态：SATISFIED — …」（spec §3.5：终态不打印，面板可查），而且上一会话恰好也是同终态时又不打——
+     * 同一个快照两种结果。
+     *
+     * <p>goal 未装配或 INACTIVE 写 null：字段初值即 null，「无 goal」就该是同一个基线（INACTIVE 相位本身从不打行，
+     * 写 null 还是 INACTIVE 行为相同，取与初值一致的那个）。一次 {@code snapshot()} 定相位与原因，不拆成
+     * {@code phase()} + {@code snapshot()} 两次进锁——两次之间若有变迁，基线会记下半新半旧的一对。
+     */
+    private void seedGoalNoticeBaseline() {
+        GoalManager gm = onSubmit.goal();
+        GoalStateSnapshot s = gm == null ? null : gm.snapshot();
+        if (s == null || s.phase() == GoalPhase.INACTIVE) {
+            lastGoalPhase = null;
+            lastGoalPauseReason = null;
+        } else {
+            lastGoalPhase = s.phase();
+            lastGoalPauseReason = s.pauseReason();
+        }
+    }
+
+    /**
      * goal 变迁一行式总结（spec §3.4）：对比上次快照的 phase/pauseReason，变迁进<b>终态</b>或
      * <b>PAUSED</b> 时 {@code pushInfo} 一行进 scrollback——
      * <ul>
@@ -3104,6 +3134,7 @@ public final class CodeTuiView extends InlineApp {
      * 与 dirty bits 无关，纯靠快照差分（评估回调改状态机 → publish 唤醒批 → 这里看到差分），
      * 重复调用不重复打印。挂在批顶（每批一次）；goalSlotTick 的决策点熔断（takeAutoTurn 进终态）
      * 发生在批中，故槽后还有一次补算——终态后动画帧停摆，只靠批顶那次可能要等下一次用户输入。
+     * 差分基线的起点由 {@link #seedGoalNoticeBaseline} 播种（构造末尾 / 换会话后），不是恒为 null。
      */
     private void goalNoticeIfTransitioned() {
         GoalManager gm = onSubmit.goal();
@@ -4728,6 +4759,9 @@ public final class CodeTuiView extends InlineApp {
                 : "已分叉会话（源自 " + sourceIdForNotice.substring(0, Math.min(8, sourceIdForNotice.length()))
                         + "…，原会话保留）";
         state.replayHistory(onSubmit.sessionMessages(targetId), header, restoredGoalSnapshot());
+        // 步骤 7 之后播种变迁差分基线：目标会话的 goal（PAUSED(RESTORED) / 终态）是「切过来的现状」而非本界面的变迁，
+        // 不播种则下一批拿上一个会话的相位做差分，终态会话首批必打「◎ goal 终态：…」（与 -c 同一个坑，见方法注释）。
+        seedGoalNoticeBaseline();
     }
 
     /**

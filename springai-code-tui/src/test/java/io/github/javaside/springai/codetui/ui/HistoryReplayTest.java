@@ -422,6 +422,37 @@ class HistoryReplayTest {
         assertTrue(drainPending(s).stream().anyMatch(l -> l.contains("已失效")), "无快照有痕迹 → 旧会话仍走已失效");
     }
 
+    /**
+     * 终审 Minor #2：回放正文为空（历史只剩 SYSTEM 消息 / 空事件表）但 goal 已恢复成 {@code PAUSED(RESTORED)} 时，
+     * 恢复提示行仍须打。修前 {@code if (body.isEmpty()) return;} 挡在 goal 分诊<b>之前</b>——用户面对一个就在那儿、
+     * 正等 {@code /goal-resume} 的 goal，却得不到任何提示（而 {@code /goal} 面板之外再无入口可发现它）。
+     * 头行 + 提示行 + 尾行照打（正文为空）；提示行的两个出口分开断（同 {@link #restoredGoalPrintsResumeHintInsteadOfExpired}）。
+     *
+     * <p>对照：正文为空且<b>没有</b>恢复提示（无快照 / 终态快照）→ 仍一个字不打——原早返回语义只对 RESTORED 让路，
+     * 不是整体拆掉（否则每次 -c 打开空会话都会凭空多出头尾两行）。
+     */
+    @Test void restoredHintPrintsEvenWhenBodyIsEmpty() {
+        ConversationState s = new ConversationState();
+        GoalStateSnapshot restored = new GoalStateSnapshot(GoalPhase.PAUSED, PauseReason.RESTORED, "迁移完成", 3, 25,
+                0, 0, 0, Instant.now(), List.of(), "");
+        s.replayHistory(List.of(new SystemMessage("只剩 grounding 提示，toReplayLines 跳过")), "已恢复上次会话", restored);
+        List<String> lines = drainPending(s);
+        assertEquals(3, lines.size(), "正文为空：恰头行 + 提示行 + 尾行，实际：" + lines);
+        assertTrue(lines.get(0).startsWith("↺ 已恢复上次会话（0 轮对话）"), "头行照打，实际：" + lines.get(0));
+        assertTrue(lines.get(1).contains("上次会话有未完成的 goal") && lines.get(1).contains("迁移完成")
+                && lines.get(1).contains("3/25") && lines.get(1).contains("/goal-resume 继续") && lines.get(1).contains("/goal-stop 放弃"),
+                "恢复提示行不受正文为空影响（含两个出口），实际：" + lines.get(1));
+        assertTrue(lines.get(2).contains("以上为历史"), "尾行照打，实际：" + lines.get(2));
+
+        ConversationState noSnapshot = new ConversationState();
+        noSnapshot.replayHistory(List.of(), "已恢复上次会话", null);
+        assertTrue(drainPending(noSnapshot).isEmpty(), "空正文 + 无快照：仍什么都不打");
+        ConversationState terminal = new ConversationState();
+        terminal.replayHistory(List.of(), "已恢复上次会话", new GoalStateSnapshot(GoalPhase.SATISFIED, null, "迁移完成", 3, 25,
+                0, 0, 0, Instant.now(), List.of(), "全绿"));
+        assertTrue(drainPending(terminal).isEmpty(), "空正文 + 终态快照：仍什么都不打（终态不打印）");
+    }
+
     private static List<String> drainPending(ConversationState s) {
         List<String> lines = new java.util.ArrayList<>();
         for (OutputLine ol; (ol = s.pollPending()) != null; ) {

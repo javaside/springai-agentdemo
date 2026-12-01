@@ -454,6 +454,57 @@ class GoalPersistenceTest {
         } finally { logger.detachAppender(appender); }
     }
 
+    /**
+     * 终审 Minor #3（锁内钳制）：手改文件可让 {@code turnsUsed} 为负、{@code history} / {@code evalTraces} 条数远超上限——
+     * 修前 {@code applyLocked} 逐字段原样灌入：负轮次让面板 N/M 与 MAX_TURNS 决策点失真，超长滚动记录则每轮自动轮
+     * prompt / 评估器输入都带着它（spec §5.3 的体积上限「≈ 8 × 2000 字符」形同虚设、无界增长）。
+     * 期望：轮次钳 ≥0；两个 deque 只灌<b>最后</b> MAX 条（FIFO 口径：最新在尾，丢最旧——与运行期 pollFirst 同语义）。
+     */
+    @Test void restoreClampsNegativeTurnsAndTruncatesOversizedLists() {
+        ensureSession("s1");
+        List<GoalTurnRecord> history = new java.util.ArrayList<>();
+        List<GoalStateSnapshot.GoalEvalTrace> traces = new java.util.ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            history.add(new GoalTurnRecord(i, "r" + i, "t" + i, i, null));
+            traces.add(new GoalStateSnapshot.GoalEvalTrace(i, "UNSATISFIED", "r" + i));
+        }
+        putRaw("s1", new GoalPersistentState(1, "g", GoalPhase.RUNNING, null, -5, 0, 0, 0, 0,
+                "", "", "", Instant.now(), 0, traces, history).toJson());
+        GoalManager g = freshBound("s1");
+        assertTrue(g.restoreFrom("s1"), "越界字段是钳制对象，不是坏快照（不整份拒收）");
+        assertEquals(0, g.snapshot().turnsUsed(), "负轮次钳为 0");
+        List<GoalTurnRecord> recentTurns = g.buildEvaluationInput().recentTurns();
+        List<GoalStateSnapshot.GoalEvalTrace> recentTraces = g.snapshot().recentTraces();
+        assertEquals(GoalManager.MAX_HISTORY, recentTurns.size(), "滚动记录只灌最后 MAX_HISTORY 条，实际 " + recentTurns.size());
+        assertEquals(GoalManager.MAX_TRACES, recentTraces.size(), "评估轨迹只灌最后 MAX_TRACES 条，实际 " + recentTraces.size());
+        assertEquals(5, recentTurns.get(0).turn(), "丢最旧：首条是第 12-8+1=5 轮");
+        assertEquals(12, recentTurns.get(recentTurns.size() - 1).turn(), "最新一轮在尾");
+        assertEquals(5, recentTraces.get(0).turn());
+        assertEquals(12, recentTraces.get(recentTraces.size() - 1).turn());
+    }
+
+    /**
+     * 终审 Minor #3（锁外分诊拒收）：{@code activate} 对超 4000 字符的条件是抛 IAE 拒收，文件后门不能反过来放行
+     * （超长 condition 每轮都进自动轮 prompt 与评估器输入）。期望按坏快照口径：false / INACTIVE / 恰一行 WARN / 不落盘。
+     */
+    @Test void oversizedConditionIsRejectedAsBadSnapshot() {
+        ensureSession("s1");
+        String oversized = new GoalPersistentState(1, "x".repeat(GoalManager.MAX_CONDITION_LENGTH + 1), GoalPhase.RUNNING, null, 3,
+                0, 0, 0, 0, "", "", "", Instant.now(), 900, List.of(), List.of()).toJson();
+        putRaw("s1", oversized);
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(GoalManager.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>(); appender.start(); logger.addAppender(appender);
+        try {
+            GoalManager g = freshBound("s1");
+            assertFalse(g.restoreFrom("s1"), "超长条件 = 坏快照：拒收");
+            assertEquals(GoalPhase.INACTIVE, g.phase());
+            assertEquals(0, g.uiVersion(), "拒收不推版本（不 publish）");
+            assertEquals(1, warns(appender), "恰一行 WARN:" + appender.list);
+            assertTrue(warnMessages(appender).get(0).contains("超长"), appender.list.toString());
+            assertEquals(oversized, repo.findById("s1").metadata().get(GoalPersistentState.METADATA_KEY), "拒收不落盘：文件原样");
+        } finally { logger.detachAppender(appender); }
+    }
+
     // ── 测试助手 ──────────────────────────────────────────────────────
 
     /** {@code latch.await(5s)} 吞 {@link InterruptedException}（钩子里没法抛受检异常）。 */
