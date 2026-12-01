@@ -45,6 +45,9 @@ import java.util.regex.Pattern;
  *   <li>{@link #reset}：任意态→INACTIVE，换代（旧代回调作废），清 pending/deadline/evalInFlight/
  *       pauseReason/condition 及轮次/计数/滚动记录/轨迹/账本等全部 goal 字段；<b>不落盘</b>——供
  *       {@code switchContext} 换会话前调用，旧会话快照原样保留（spec §3.5）；</li>
+ *   <li>{@link #restoreFrom}：读目标会话 metadata 的快照（{@code captureLocked} 的反向）。非终态快照
+ *       （RUNNING / PAUSED 不论原因）→ PAUSED(RESTORED)——不自动续跑，只认 {@code /goal-resume}；终态原样；
+ *       坏快照/无键 → 零变更。换代、清 pending/deadline/evalInFlight，token 预算结转（spec §3.5 / §5.4）；</li>
  *   <li>{@link #onUserDispatch}：PAUSED 非 RESTORED→RUNNING 并重置熔断计数；<b>不置 pending</b>——
  *       用户轮结束后先评估该轮（评估输入含插话原文），verdict 再决定下一自动轮（spec §5.2）；
  *       PAUSED(RESTORED) 例外：只推进 dispatchSerial、不回 RUNNING、不清计数（spec §3.4）；</li>
@@ -133,6 +136,13 @@ public final class GoalManager implements UiChangeSource {
     private int turnsUsed;
     /** activate 时的 token 基线快照（预算只对增量计账）。 */
     private long basePromptTokens, baseCompletionTokens;
+    /**
+     * 跨会话恢复结转的已花 token（spec §5.4）：{@code TokenUsageAccumulator} 是进程内 LongAdder，重启归零，
+     * 恢复后光靠「当前值 − 基线」只能算出重启之后的增量，重启前烧掉的预算凭空消失——所以把快照里的
+     * {@code tokenSpent} 原样背进来，{@link #spentLocked} 返回 {@code carriedSpent + Δ}。
+     * {@link #activate}/{@link #reset} 经 {@link #clearGoalFieldsLocked} 清零（新 goal 不背旧账）。
+     */
+    private long carriedSpent;
     /** 熔断计数（四族独立）：stalled（协议失败同账）/ turn 错误 / 评估失败 / 协议失败，达限 → PAUSED(对应原因)。 */
     private int stalledStreak, errorStreak, evalFailures, protocolFailures;
     /** 对话边界序号：onUserDispatch / takeAutoTurn 各 +1——语义=「评估输入所见的最后对话边界」。 */
@@ -345,11 +355,11 @@ public final class GoalManager implements UiChangeSource {
     }
 
     /**
-     * 锁内清零 goal 的数据字段：轮次、四族熔断计数、滚动记录、评估轨迹、上一轮结论、账本、终局摘要。
-     * 须持有监视器。{@link #activate}（换代即清）与 {@link #reset}（回 INACTIVE）共用这一份——两处各写
-     * 一遍迟早漂移（新增一个数据字段时漏清一处，就是「无 goal 却有残影」）。相位/pauseReason/pending/
-     * deadline/evalInFlight/activatedAt 这些状态机控制位不在此列：pending 与 activatedAt 两处取值不同，
-     * 须由调用方各自置值。
+     * 锁内清零 goal 的数据字段：轮次、四族熔断计数、滚动记录、评估轨迹、上一轮结论、账本、终局摘要、
+     * 结转的已花 token（恢复带来的旧账只属于那个 goal）。须持有监视器。{@link #activate}（换代即清）与
+     * {@link #reset}（回 INACTIVE）共用这一份——两处各写一遍迟早漂移（新增一个数据字段时漏清一处，
+     * 就是「无 goal 却有残影」）。相位/pauseReason/pending/deadline/evalInFlight/activatedAt 这些状态机
+     * 控制位不在此列：pending 与 activatedAt 两处取值不同，须由调用方各自置值。
      */
     private void clearGoalFieldsLocked() {
         turnsUsed = 0;
@@ -359,6 +369,7 @@ public final class GoalManager implements UiChangeSource {
         lastEvalReason = null;
         stateLedger = "";
         lastSummary = "";
+        carriedSpent = 0;
     }
 
     /** 熔断暂停（包内）：RUNNING→PAUSED(reason)，取消待发轮与倒计时；其余相态 no-op。 */
@@ -702,29 +713,32 @@ public final class GoalManager implements UiChangeSource {
         }
     }
 
-    /** 锁内预算判定：预算 0=关闭、未注入 accumulator 时永不清算；对 activate 基线的增量计账。 */
+    /** 锁内预算判定：预算 0=关闭、未注入 accumulator 时永不清算；对 activate/恢复基线的增量 + 结转计账（{@link #spentLocked}）。 */
     private boolean budgetExceededLocked() {
         if (config.tokenBudget() == 0 || usage == null) return false;
         return spentLocked() >= config.tokenBudget();
     }
 
     /**
-     * 锁内预算口径的已花 token（相对 activate 基线的增量：Δprompt + Δcompletion）。未注入 accumulator
-     * 或未设 goal（无基线可言）时为 0。{@link #snapshot()}（面板显示）、{@link #budgetExceededLocked}
-     * （清算判定）与 {@link #captureLocked}（落盘）三处同一算式——只此一份，免得显示、判定、持久化
-     * 三个口径漂移。须持有监视器。
+     * 锁内预算口径的已花 token = {@code carriedSpent + Δ}（Δ 为相对 activate/恢复基线的增量：Δprompt + Δcompletion；
+     * carriedSpent 是跨会话恢复结转的部分，见字段注释）。未注入 accumulator 或未设 goal（无基线可言）时为 0。
+     * {@link #snapshot()}（面板显示）、{@link #budgetExceededLocked}（清算判定）与 {@link #captureLocked}
+     * （落盘）三处同一算式——只此一份，免得显示、判定、持久化三个口径漂移。须持有监视器。
+     *
+     * <p><b>只钳 Δ、不钳和</b>：accumulator 在换会话时会被整体归零，基线若取在归零之前 Δ 为负——
+     * {@code max(0, carried + Δ)} 会把结转一起吃掉（900 + (−200) → 0，预算凭空回血）；
+     * {@code carried + max(0, Δ)} 让结转原样保留。两者在 Δ ≥ 0 时等价（carried 恒 ≥ 0）。
      */
     private long spentLocked() {
         if (usage == null || condition == null) return 0;
         var snap = usage.snapshot();
-        long spent = (snap.promptTokens() - basePromptTokens) + (snap.completionTokens() - baseCompletionTokens);
-        return Math.max(0, spent);
+        long delta = (snap.promptTokens() - basePromptTokens) + (snap.completionTokens() - baseCompletionTokens);
+        return carriedSpent + Math.max(0, delta);
     }
 
     /**
-     * 预算是否软超限（对 activate 基线的增量计账：spent = Δprompt + Δcompletion ≥ budget）。
-     * 预算 0=关闭、未注入 accumulator → 恒 {@code false}；只读，不触发任何状态转移——
-     * 终结只在 {@link #takeAutoTurn} 决策点发生。
+     * 预算是否软超限（已花 = 结转 + 相对基线的增量 ≥ budget）。预算 0=关闭、未注入 accumulator →
+     * 恒 {@code false}；只读，不触发任何状态转移——终结只在 {@link #takeAutoTurn} 决策点发生。
      */
     public boolean budgetExceeded() {
         synchronized (this) {
@@ -843,8 +857,7 @@ public final class GoalManager implements UiChangeSource {
 
     /**
      * 锁内取持久化快照。<b>须持有本类监视器</b>（读全部 goal 状态字段）；{@code List.copyOf} 给出
-     * 不可变副本，调用方拿到锁外用也不会被后续变化撕扯。{@code applyLocked}（反向写入）在 Task 3 的
-     * {@code restoreFrom} 里实现，这里只管出。
+     * 不可变副本，调用方拿到锁外用也不会被后续变化撕扯。反向写入见 {@link #applyLocked}，这里只管出。
      */
     GoalPersistentState captureLocked() {
         return new GoalPersistentState(GoalPersistentState.VERSION, condition, phase, pauseReason, turnsUsed,
@@ -895,6 +908,120 @@ public final class GoalManager implements UiChangeSource {
                 log.warn("goal 快照落盘失败（session={}）：{}", sid, e.toString());
             }
         }
+    }
+
+    // ── 跨会话恢复（spec §3.5 / §5.4：读 Session metadata 的快照，非终态一律落 PAUSED(RESTORED)） ──────
+
+    /**
+     * 从会话 {@code metadata["codetui.goal"]} 的快照恢复 goal（{@code -c} 启动、{@code /resume}、{@code /fork}
+     * 之后调用；调用方保证先 {@link #reset()}，且 sessionId 已换成目标会话——随后的落盘才落在它身上）。
+     * 返回是否恢复出了 goal；分诊：
+     * <ul>
+     *   <li>未绑仓库 / sessionId 为 null / 无键 → {@code false}，零变更、零写入；</li>
+     *   <li>坏 JSON、缺相位、空白 condition → {@code warn} + {@code false}：快照是我们自己写的，写出这种
+     *       东西说明文件被外力动过，值得留一行；</li>
+     *   <li>{@code v != VERSION} → {@code debug} + {@code false}：降级打开新版本文件是可预期的，不刷 WARN；</li>
+     *   <li>快照相位 INACTIVE → {@code debug} + {@code false}：落盘从不写 INACTIVE（§5.3），真读到也只是
+     *       「无 goal」，不替它造一个 PAUSED；</li>
+     *   <li>其余 → 锁内 {@link #applyLocked}，锁外 publish（RESTORED 随之写回文件，幂等）→ {@code true}。</li>
+     * </ul>
+     *
+     * <p><b>非终态一律落 {@link PauseReason#RESTORED} 而非原相位</b>（spec §4.4）：文件里的 RUNNING 是上个进程
+     * 的「正在跑」，本进程里没有那条在飞的自动轮、会话历史刚重整、模型上下文刚重建——照搬 RUNNING 就是
+     * 一打开程序自动续跑烧 token。原暂停原因（COMMAND/熔断）也不保留：它们描述的是上个进程里的事件，
+     * 这里用户看到的只有一个事实——「这是恢复出来的」，且只认 {@code /goal-resume}（{@link #onUserDispatch}
+     * 对 RESTORED 早返回）。终态原样：终态不再转移、也无续跑风险，{@code /goal} 还能查报告。
+     *
+     * <p>纪律同落盘：读文件/解析在锁外，锁内只写字段并推进版本；仓库异常只 {@code warn} 不抛——本方法
+     * 跑在 {@code -c} 启动路径上，读不到快照不该让程序起不来。
+     */
+    public boolean restoreFrom(String sessionId) {
+        var repo = sessionRepository;
+        if (repo == null || sessionId == null) return false;
+        Session cur;
+        try {
+            cur = repo.findById(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("goal 快照读取失败（session={}）：{}", sessionId, e.toString());
+            return false;
+        }
+        Object raw = (cur == null || cur.metadata() == null) ? null : cur.metadata().get(GoalPersistentState.METADATA_KEY);
+        if (raw == null) return false;
+        GoalPersistentState s = GoalPersistentState.fromJson(raw.toString());
+        if (s == null || s.phase() == null) {
+            log.warn("goal 快照损坏（session={}），按无 goal 处理", sessionId);
+            return false;
+        }
+        if (s.v() != GoalPersistentState.VERSION) {
+            log.debug("goal 快照版本不兼容（session={}，v={}，当前 v={}），按无 goal 处理",
+                    sessionId, s.v(), GoalPersistentState.VERSION);
+            return false;
+        }
+        if (s.phase() == GoalPhase.INACTIVE) {
+            log.debug("goal 快照为 INACTIVE（session={}），无 goal 可恢复", sessionId);
+            return false;
+        }
+        if (s.condition() == null || s.condition().isBlank()) {
+            log.warn("goal 快照条件为空（session={}），按无 goal 处理", sessionId);
+            return false;
+        }
+        GoalPhase restored;
+        long version;
+        synchronized (this) {
+            applyLocked(s);
+            restored = phase;         // 锁内捕获：锁外读字段会与并发 activate/reset 竞态
+            version = changed();
+        }
+        publish(version);
+        log.info("goal 已从会话 {} 恢复为 {}（condition={}，turns={}）", sessionId, restored, s.condition(), s.turnsUsed());
+        return true;
+    }
+
+    /**
+     * 锁内把快照写回状态机（{@link #captureLocked} 的反向）。<b>须持有本类监视器。</b>
+     * 逐字段覆盖 condition / 轮次 / 四族计数 / 账本 / 上一轮结论 / 终局摘要 / 激活时刻 / 轨迹 / 滚动记录，
+     * 然后置控制位：相位按 {@link #restoreFrom} 的口径（非终态 → PAUSED(RESTORED)，终态原样、pauseReason
+     * 清空）；pending / deadline / evalInFlight 一律清——它们是上个进程的运行时状态（待发轮、倒计时、在飞
+     * 评估），本进程里没有对应的执行者，照搬就是一个永远没人消费的 pending；<b>epoch 换代</b>：本实例上
+     * 可能还有旧代的在途评估回调，不换代它们会按「同代」改判刚恢复出来的状态。
+     *
+     * <p>token 结转：{@code carriedSpent} 取快照的 tokenSpent（钳 ≥0，文件被改负数不认），基线取<b>此刻</b>
+     * accumulator 的读数——之后 {@link #spentLocked} 的 Δ 就是「恢复之后新烧的」。两个 {@code ""} 字段
+     * 把 null 兜成空串：状态机的不变量是账本/摘要非 null（{@code onVerdict} 只在非 null 时覆盖账本），
+     * 文件里缺字段不能把不变量打破。
+     */
+    void applyLocked(GoalPersistentState s) {
+        condition = s.condition();
+        turnsUsed = s.turnsUsed();
+        stalledStreak = s.stalledStreak();
+        errorStreak = s.errorStreak();
+        evalFailures = s.evalFailures();
+        protocolFailures = s.protocolFailures();
+        stateLedger = Objects.requireNonNullElse(s.stateLedger(), "");
+        lastEvalReason = s.lastEvalReason();
+        lastSummary = Objects.requireNonNullElse(s.lastSummary(), "");
+        activatedAt = s.activatedAt();
+        history.clear();
+        for (GoalTurnRecord r : Objects.requireNonNullElse(s.history(), List.<GoalTurnRecord>of())) history.addLast(r);
+        evalTraces.clear();
+        for (GoalStateSnapshot.GoalEvalTrace t : Objects.requireNonNullElse(s.evalTraces(), List.<GoalStateSnapshot.GoalEvalTrace>of())) {
+            evalTraces.addLast(t);
+        }
+        if (s.phase().isTerminal()) {
+            phase = s.phase();
+            pauseReason = null;
+        } else {
+            phase = GoalPhase.PAUSED;
+            pauseReason = PauseReason.RESTORED;
+        }
+        autoTurnPending = false;
+        gapDeadlineEpochMs = null;
+        evalInFlight = false;
+        epoch = goalIds.incrementAndGet();
+        carriedSpent = Math.max(0, s.tokenSpent());
+        var snap = usage == null ? null : usage.snapshot();
+        basePromptTokens = snap == null ? 0 : snap.promptTokens();
+        baseCompletionTokens = snap == null ? 0 : snap.completionTokens();
     }
 
     /**
