@@ -2274,7 +2274,10 @@ public final class CodeTuiView extends InlineApp {
             // 回填的插话是<b>展开后</b>的全文（提交时 [TEXTn] 已还原）：超长条目必须
             // 重新折叠登记，否则取消一次就把几千行日志灌回输入框、界面再次被顶飞。
             // 逐条走 appendRefillToInput：空草稿时等价 setText(piece)，多条时 "a" + "\n" + "b"，
-            // 与原先 StringBuilder 一次拼接的字串结果完全相同；折叠口径则与 Ctrl+Z 撤回同源。
+            // 与原先 StringBuilder 一次拼接的字串结果相同；折叠口径则与 Ctrl+Z 撤回同源。
+            // ⚠ 与重构前的一处有意不同：输入框<b>有草稿</b>时保留草稿、插话追加在其后。
+            // 重构前 setText(拼接) 会把用户敲到一半的草稿直接覆盖掉——那是无意的丢失、不是设计
+            // （回合中输入框本就可编辑，Esc 分支也不清输入框）；控制器已裁定接受新行为，spec §3.2 有记录。
             for (String s : refill) appendRefillToInput(s);
         }
         state.setNotice(running || dropped > 0
@@ -2318,12 +2321,19 @@ public final class CodeTuiView extends InlineApp {
      *
      * <p><b>为什么追加</b>：用户正在打的草稿不该被自己按键撤回的消息顶掉——覆盖一次就是丢一句话。
      * <b>为什么折叠</b>：回填的是提交时已展开的全文，不折叠就把输入框顶飞（见 cancelCurrentTurnForUser）。
+     *
+     * <p><b>为什么在这里退出回溯态</b>：回填改写了输入框文本，若用户正处在 ↑↓ 回溯里（histIndex &lt; size），
+     * 下一次 ↓ 会让 {@link #recallNext} 用回溯前的 {@code histDraft} / 历史条目整体 {@code setText}，
+     * 刚回到输入框的那句话就凭空消失。两条调用路径（Esc、Ctrl+Z）都在方法尾部的公共复位之前就 return，
+     * 走不到那里，故在改文本的这一点统一复位——与 onEditShortcut 分支的 {@code histIndex = history.size()} 同形。
+     * 复位后 ↓ 不再拦截（recallNext 返 UNHANDLED），交给编辑器移动光标，输入框内容不受影响。
      */
     private void appendRefillToInput(String text) {
         String piece = shouldCollapsePaste(text) ? registerTextPlaceholder(text) : text;
         String cur = inputState.text();
         inputState.setText(cur.isEmpty() ? piece : cur + "\n" + piece);
         inputState.moveCursorToEnd();            // 光标落在文末：用户多半要接着改一改重发
+        histIndex = history.size();              // 回填即退出回溯态：否则 ↓ 会用旧草稿整体覆盖掉回填内容
     }
 
     /**

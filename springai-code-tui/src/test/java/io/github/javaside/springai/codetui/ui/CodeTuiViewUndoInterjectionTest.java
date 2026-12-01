@@ -3,6 +3,7 @@ package io.github.javaside.springai.codetui.ui;
 import dev.tamboui.tui.event.KeyCode;
 import dev.tamboui.tui.event.KeyEvent;
 import dev.tamboui.tui.event.KeyModifiers;
+import dev.tamboui.toolkit.event.EventResult;
 import io.github.javaside.springai.codetui.agent.seam.SubmitHandler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -115,7 +116,10 @@ class CodeTuiViewUndoInterjectionTest {
         ConversationState s = new ConversationState(); Handler h = new Handler();
         CodeTuiView v = busyView(s, h);
         v.setInputForTest("草稿");
-        v.feedKeyForTest(ctrlZ());
+        // 无消息也必须吞键：分支若改回 UNHANDLED，Ctrl+Z 就漏给 textArea（控制键进编辑器比无反馈更糟，
+        // 与 Ctrl+X 同理）。单看输入框/notice 测不出这一区别——TamboUI 的 TextArea 自己会丢弃 Ctrl+字母，
+        // 所以直接断言 feedKeyForTest 透传回来的 onInputKey 结果。
+        assertEquals(EventResult.HANDLED, v.feedKeyForTest(ctrlZ()), "无消息时也吞键");
         assertEquals("草稿", v.inputTextForTest(), "无消息时输入框不变");
         assertTrue(s.notice().contains("没有可撤回的消息"), s.notice());
     }
@@ -129,10 +133,31 @@ class CodeTuiViewUndoInterjectionTest {
         assertEquals("正在打的草稿\n撤回的", v.inputTextForTest(), "追加不覆盖");
     }
 
+    /**
+     * 回溯态下 Ctrl+Z：撤回改写了输入框，就必须同时退出回溯态。否则再按 ↓ 时 {@code recallNext}
+     * 会用 {@code histDraft}/历史条目整体 {@code setText}，刚撤回到输入框的那句话凭空消失。
+     */
+    @Test void undoExitsHistoryRecallSoDownKeepsRefill(@TempDir Path root) {
+        ConversationState s = new ConversationState(); Handler h = new Handler();
+        CodeTuiView v = busyView(s, h);
+        v.setInputForTest("历史那句");
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));     // 忙时 Enter → 进 ↑↓ 历史，同时成为一条插话
+        h.interject("要撤回的");
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.UP));
+        assertEquals("历史那句", v.inputTextForTest(), "前置：↑ 已回溯到历史");
+        v.feedKeyForTest(ctrlZ());
+        assertEquals("历史那句\n要撤回的", v.inputTextForTest(), "撤回追加到（正被回溯显示的）文本之后");
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));
+        assertEquals("历史那句\n要撤回的", v.inputTextForTest(),
+                "撤回后 ↓ 不得用回溯态的旧草稿整体覆盖输入框——那会把刚撤回的话弄丢");
+    }
+
     @Test void ctrlZCharNeverEntersInput(@TempDir Path root) {
         ConversationState s = new ConversationState(); Handler h = new Handler();
         CodeTuiView v = busyView(s, h);
-        v.feedKeyForTest(ctrlZ());
+        // 「吞键」的直接断言：feedKeyForTest 返回的就是 onInputKey 的 EventResult。下面两条输入框断言
+        // 只能守库漂移（TextArea 当前会丢弃 Ctrl+字母，分支返回 UNHANDLED 它们照样绿），杀不死「不吞键」变异。
+        assertEquals(EventResult.HANDLED, v.feedKeyForTest(ctrlZ()), "Ctrl+Z 必须被拦下，不得转交 textArea");
         assertFalse(v.inputTextForTest().contains("\u001a"), "控制字符漏进输入框");
         assertEquals("", v.inputTextForTest());
     }
