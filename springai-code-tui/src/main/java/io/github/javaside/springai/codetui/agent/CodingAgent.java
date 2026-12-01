@@ -1219,6 +1219,10 @@ public final class CodingAgent implements SubmitHandler {
      * 跨到新会话继续生效等于用户以为清干净了、其实上一轮的授权还在。落盘规则（永久允许）不动。
      *
      * <p><b>以及插话队列</b>：同理，那些话是冲着旧会话说的。
+     *
+     * <p><b>goal 回 INACTIVE、旧会话快照保留</b>：走 {@link GoalManager#reset()} 而不是 {@code clear()}——
+     * clear 会把 CLEARED 写进当前绑定的会话文件，抹掉旧会话可能正 PAUSED 等着 {@code /resume} 恢复的快照
+     * （spec §3.5）。新会话从 INACTIVE 起步（{@code /clear} 的新 id 没有快照可恢复）。
      */
     @Override
     public void clearContext() {
@@ -1226,15 +1230,30 @@ public final class CodingAgent implements SubmitHandler {
     }
 
     /**
-     * 切到指定会话（{@code /resume}）：与 {@code /clear} 共用同一实现体——会话级清理共 6 个动作，
+     * 切到指定会话（{@code /resume} / {@code /fork}）：与 {@code /clear} 共用同一实现体——会话级清理共 6 个动作，
      * 两处各写一份迟早漂移。目标 null/空白回退新 id（防误传）；调用方保证空闲时调用、目标已验证存在。
+     *
+     * <p><b>goal 三步顺序不可反</b>（spec §5.4）：{@code reset()} → 换 id → 末尾 {@code restoreFrom(this.sessionId)}。
+     * <ul>
+     *   <li>reset 在换 id <b>之前</b>：它换代让旧会话在途评估的迟到回调作废，且 INACTIVE 不落盘——此刻落盘也不会
+     *       碰到任何会话文件；若放到换 id 之后，与 {@link GoalManager#reset} 的「先清旧账再换会话」语义颠倒，
+     *       一个迟到的落盘就落在目标会话上；</li>
+     *   <li>restoreFrom 在<b>所有</b>会话级清理之后、且 id 已是目标会话：恢复后的落盘（RESTORED 写回）才落在目标会话；
+     *       尤其必须在 {@code usageAccumulator.reset()} <b>之后</b>——{@code restoreFrom} 把此刻 accumulator 的读数取作
+     *       预算基线，基线若取在归零之前，恢复后新烧的 token Δ 为负、全被钳成 0，预算永远清算不到
+     *       （{@code CodingAgentGoalTest.switchContextResetsUsageBeforeRestoringGoal}）。</li>
+     * </ul>
+     * 目标会话无快照 / 坏快照 / goal 未装配 → {@code restoreFrom} 返 false 或跳过，目标会话从 INACTIVE 起步。
      */
     @Override
     public void switchContext(String targetSessionId) {
+        if (goalManager != null) {
+            goalManager.reset();   // 回 INACTIVE、换代、不落盘（旧会话快照留给 /resume，见 clearContext 注释）
+        }
         this.sessionId = (targetSessionId == null || targetSessionId.isBlank())
                 ? SessionIds.newId() : targetSessionId;
         if (usageAccumulator != null) {
-            usageAccumulator.reset();   // 换会话，缓存命中率从 0 重新累计
+            usageAccumulator.reset();   // 换会话，缓存命中率从 0 重新累计；且 restoreFrom 的预算基线须取在归零之后
         }
         if (permissionEngine != null) {
             permissionEngine.clearSessionRules();   // 「允许，本会话不再问」的作用域是授权那一刻的会话
@@ -1242,11 +1261,11 @@ public final class CodingAgent implements SubmitHandler {
         if (interjections != null) {
             interjections.drainForRefill();   // 那些话是冲着旧会话说的
         }
-        if (goalManager != null) {
-            goalManager.clear("clear-context");   // reason 沿用 /clear 同串：不引入无谓 diff，也不绑定测试
-        }
         if (todoReminder != null) {
             todoReminder.reset();   // 旧清单不该吓唬新会话
+        }
+        if (goalManager != null) {
+            goalManager.restoreFrom(this.sessionId);   // 目标会话有非终态快照 → PAUSED(RESTORED)；不抛，失败只记日志
         }
     }
 

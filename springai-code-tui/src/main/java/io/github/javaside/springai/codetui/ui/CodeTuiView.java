@@ -4607,11 +4607,22 @@ public final class CodeTuiView extends InlineApp {
         } else {
             pushClearDegradedNotice();
         }
-        // 步骤 7：回放（空历史 no-op）；头行区分恢复/分叉（分叉只报原 id 前 8 位，spec 定案——整串太长刷屏）
+        // 步骤 7：回放（空历史 no-op）；头行区分恢复/分叉（分叉只报原 id 前 8 位，spec 定案——整串太长刷屏）。
+        // goal 快照紧跟 switchContext 之后取：switchContext 末尾已 restoreFrom(target)，此刻相位即目标会话的 goal。
         String header = (sourceIdForNotice == null) ? "已恢复会话"
                 : "已分叉会话（源自 " + sourceIdForNotice.substring(0, Math.min(8, sourceIdForNotice.length()))
                         + "…，原会话保留）";
-        state.replayHistory(onSubmit.sessionMessages(targetId), header);
+        state.replayHistory(onSubmit.sessionMessages(targetId), header, restoredGoalSnapshot());
+    }
+
+    /**
+     * 供 {@link #switchToSession} 回放头部打印 goal 提示行用的快照：目标会话恢复出了 goal（{@code goal()} 已装配且
+     * 相位非 INACTIVE）→ 返回 {@code snapshot()}，由 {@code replayHistory} 按 PAUSED(RESTORED)/终态分诊；
+     * INACTIVE（目标会话无快照）或 goal 未装配 → {@code null}，回放走「有痕迹 → 已失效」的旧会话兜底。
+     */
+    private GoalStateSnapshot restoredGoalSnapshot() {
+        GoalManager gm = onSubmit.goal();
+        return (gm != null && gm.phase() != GoalPhase.INACTIVE) ? gm.snapshot() : null;
     }
 
     /** 面板渲染：标题 + 每会话一行（★ 当前 · 本地时间 · 摘要）。模态前置时收起（同 /tasks）。 */

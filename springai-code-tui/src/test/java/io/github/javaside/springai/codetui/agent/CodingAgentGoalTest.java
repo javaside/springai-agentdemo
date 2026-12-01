@@ -2,12 +2,17 @@ package io.github.javaside.springai.codetui.agent;
 
 import io.github.javaside.springai.codetui.agent.goal.GoalConfig;
 import io.github.javaside.springai.codetui.agent.goal.GoalManager;
+import io.github.javaside.springai.codetui.agent.goal.GoalPersistentState;
 import io.github.javaside.springai.codetui.agent.goal.GoalPhase;
 import io.github.javaside.springai.codetui.agent.goal.GoalTurnMaterial;
+import io.github.javaside.springai.codetui.agent.goal.PauseReason;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectionText;
 import io.github.javaside.springai.codetui.agent.llm.EmptyStreamException;
 import io.github.javaside.springai.codetui.agent.seam.StubListener;
+import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
+import io.github.javaside.springai.codetui.agent.session.TokenUsageAccumulator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -22,22 +27,27 @@ import org.springframework.ai.session.compaction.CompactionResult;
 import org.springframework.ai.session.compaction.CompactionStrategy;
 import org.springframework.ai.session.compaction.CompactionTrigger;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * CodingAgent 的 goal 接线（Task 9）四条守卫：
  *
  * <ol>
- *   <li><b>clearContext 联动清 goal</b>——/clear 换新会话时活动 goal 一并 {@code CLEARED}：
- *       那个目标是冲着旧会话定的，会话没了还让它驱动自动轮等于对着空气干活；</li>
+ *   <li><b>clearContext 联动复位 goal</b>——/clear 换新会话时活动 goal 回 {@code INACTIVE}（不是 CLEARED）：
+ *       那个目标是冲着旧会话定的，会话没了还让它驱动自动轮等于对着空气干活；但旧会话的落盘快照要原样保留
+ *       ——它可能正 PAUSED 等着 {@code /resume} 回来恢复（spec §3.5）；{@code switchContext} 到带快照的
+ *       目标会话则末尾 {@code restoreFrom} 恢复成 {@code PAUSED(RESTORED)}；</li>
  *   <li><b>handleError 通知 + 豁免口径</b>——普通错误计入（errorRetry=0 时一次即 PAUSED(ERROR)，
  *       phase 变化可断言），{@link EmptyStreamException}（瞬态空流）与 CancellationException 包装
  *       （Esc 取消）不计数；解包在 {@code GoalManager.onTurnError} 内做，agent 传原始 err；</li>
@@ -102,8 +112,70 @@ class CodingAgentGoalTest {
 
         agent.clearContext();
 
-        assertEquals(GoalPhase.CLEARED, gm.phase(), "/clear 换新会话必须连带清掉活动 goal");
-        assertSame(gm, agent.goal(), "SubmitHandler.goal() 须返回 bindGoal 绑定的同一实例");
+        assertEquals(GoalPhase.INACTIVE, gm.phase(), "/clear 换新会话：goal 回 INACTIVE（不是 CLEARED——旧会话快照要留给 /resume）");
+        assertSame(gm, agent.goal());
+    }
+
+    @Test void switchContextRestoresGoalFromTargetSession(@TempDir Path dir) {
+        FileSessionRepository repo = new FileSessionRepository(dir);
+        String target = "20261128T000000-target";
+        repo.saveIfAbsent(Session.builder().id(target).createdAt(Instant.now()).expiresAt(null).build());
+        GoalManager seed = new GoalManager(config(), null);
+        seed.bindSession(null, repo, () -> target);
+        seed.activate("上次没跑完的目标");                       // 落 RUNNING 快照到 target
+        GoalManager gm = new GoalManager(config(), null);
+        CodingAgent agent = agentWith(null);
+        agent.bindGoal(gm, null, null);
+        gm.bindSession(null, repo, () -> agent.sessionId());   // 7 参构造的 sessionRepository 为 null，这里补真仓库
+
+        agent.switchContext(target);
+
+        assertEquals(GoalPhase.PAUSED, gm.phase());
+        assertEquals(PauseReason.RESTORED, gm.snapshot().pauseReason(), "reset → 换 id → restoreFrom(target) 顺序正确");
+        assertEquals("上次没跑完的目标", gm.snapshot().condition());
+        Session s = repo.findById(target);
+        assertEquals(GoalPersistentState.VERSION,
+                GoalPersistentState.fromJson(s.metadata().get(GoalPersistentState.METADATA_KEY).toString()).v(), "RESTORED 写回落在目标会话");
+    }
+
+    /**
+     * 顺序守卫：{@code switchContext} 里 {@code usageAccumulator.reset()} 必须先于 {@code restoreFrom}。
+     * {@code restoreFrom} 把<b>此刻</b> accumulator 的读数取作预算基线（{@code spentLocked} = 结转 + 相对基线的 Δ），
+     * 基线若取在归零之前，恢复后每记一笔用量 Δ 都是负的、被钳成 0——结转 900 之后新烧的 120 凭空消失、
+     * 预算 1000 永远清算不到（{@code GoalPersistenceTest.carriedSpentSurvivesAccumulatorReset} 钉的是 GoalManager
+     * 侧的兜底「负 Δ 不吃结转」，本条钉的是 CodingAgent 侧的顺序：基线就该取在归零之后）。
+     *
+     * <p>只断 {@code tokenSpent()==900} 杀不死反序变异：两种顺序下此刻都是 900（反序时 Δ 为负、钳 0）。
+     * 必须再记一笔用量、断 Δ 被如实计入——反序时读数 120 &lt; 旧基线 220，Δ = −100 → 仍 900，红。
+     */
+    @Test void switchContextResetsUsageBeforeRestoringGoal(@TempDir Path dir) {
+        FileSessionRepository repo = new FileSessionRepository(dir);
+        String target = "20261128T000000-order";
+        repo.saveIfAbsent(Session.builder().id(target).createdAt(Instant.now()).expiresAt(null).build());
+        GoalPersistentState snap = new GoalPersistentState(GoalPersistentState.VERSION, "带着预算的目标", GoalPhase.RUNNING,
+                null, 2, 0, 0, 0, 0, "", "", "", Instant.now(), 900, List.of(), List.of());
+        repo.save(Session.builder().id(target).createdAt(Instant.now()).expiresAt(null)
+                .metadata(java.util.Map.of(GoalPersistentState.METADATA_KEY, snap.toJson())).build());
+        TokenUsageAccumulator acc = new TokenUsageAccumulator();
+        acc.record(new org.springframework.ai.chat.metadata.DefaultUsage(200, 20, 220, null, 0L, 0L));   // 旧会话残留读数 220
+        // 23 参全参构造（accumulator 是 final 字段、无 bind 方法，7 参桩路径硬编码 null）：照 CodingAgentSwitchContextTest。
+        // skills 必须传 List.of()（null 会在构造器 List.copyOf 处 NPE）；sessionRepository 直接给真仓库：bindGoal 会把它
+        // 闭包给 GoalManager，switchContext 末尾的 restoreFrom 才读得到快照。其余依赖本测试不触及，传 null。
+        // 参数位以 23 参构造器签名为准：…, 9 skills, 10 skillTool, 11 sessionRepository, …, 21 usageAccumulator,
+        // 22 systemPromptTokens, 23 retryConfig（执行时对齐，断言语义不变）。
+        CodingAgent agent = new CodingAgent(null, null, null, "old-session", new AtomicLong(), null, null, null,
+                List.of(), null, repo, null, null, null, null, null, null, null, null, null,
+                acc, 0L, null);
+        GoalManager gm = new GoalManager(new GoalConfig(25, 3, 1_000L, 0, 2, 2, 3, 60, ""), acc);   // 预算 1000
+        agent.bindGoal(gm, null, null);
+
+        agent.switchContext(target);
+
+        assertEquals(GoalPhase.PAUSED, gm.phase(), "前置：目标会话快照已恢复");
+        assertEquals(900, gm.snapshot().tokenSpent(), "已花 = 结转 900 + Δ0（基线取在归零之后）");
+        acc.record(new org.springframework.ai.chat.metadata.DefaultUsage(100, 20, 120, null, 0L, 0L));   // 恢复后新烧 120
+        assertEquals(1020, gm.snapshot().tokenSpent(), "恢复后的用量 Δ 必须如实计入：反序（先 restore 后 reset）时基线=220，Δ=−100 被钳 0 → 仍 900");
+        assertTrue(gm.budgetExceeded(), "1020 ≥ 1000：预算须能清算到（反序时停在 900，永远清不到）");
     }
 
     @Test

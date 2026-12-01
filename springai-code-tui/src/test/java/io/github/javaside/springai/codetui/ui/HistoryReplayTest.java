@@ -1,6 +1,9 @@
 package io.github.javaside.springai.codetui.ui;
 
+import io.github.javaside.springai.codetui.agent.goal.GoalPhase;
+import io.github.javaside.springai.codetui.agent.goal.GoalStateSnapshot;
 import io.github.javaside.springai.codetui.agent.goal.GoalText;
+import io.github.javaside.springai.codetui.agent.goal.PauseReason;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectionText;
 import io.github.javaside.springai.codetui.ui.ConversationState.OutputLine;
 import io.github.javaside.springai.codetui.ui.ConversationState.OutputLine.Kind;
@@ -11,6 +14,7 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -361,6 +365,51 @@ class HistoryReplayTest {
                 new UserMessage("问题一"), new AssistantMessage("答一")));
         assertTrue(drainPending(withoutGoal).stream().noneMatch(l -> l.contains("goal")),
                 "无 goal 痕迹不得多出提示行");
+    }
+
+    /**
+     * 跨会话恢复接线（spec §3.5）：目标会话 metadata 带快照时，{@code -c} / {@code /resume} 把 goal 恢复成
+     * {@code PAUSED(RESTORED)}，回放头部改打恢复提示行（条件 + N/M 轮 + 两个出口）——<b>不得再说「已失效」</b>：
+     * goal 没失效，它就在那儿等 {@code /goal-resume}。
+     */
+    @Test void restoredGoalPrintsResumeHintInsteadOfExpired() {
+        ConversationState s = new ConversationState();
+        GoalStateSnapshot restored = new GoalStateSnapshot(GoalPhase.PAUSED, PauseReason.RESTORED, "迁移完成", 3, 25,
+                0, 0, 0, Instant.now(), List.of(), "");
+        s.replayHistory(List.of(new UserMessage(GoalText.continuePrefix(1, 25) + "\n目标：迁移完成"), new AssistantMessage("做了一半")),
+                "已恢复上次会话", restored);
+        List<String> lines = drainPending(s);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("上次会话有未完成的 goal") && l.contains("迁移完成")
+                && l.contains("3/25") && l.contains("/goal-resume")), "恢复提示行，实际：" + lines);
+        assertTrue(lines.stream().noneMatch(l -> l.contains("已失效")), "有快照不得再说已失效，实际：" + lines);
+    }
+
+    /**
+     * 终态快照（SATISFIED/CLEARED…）原样恢复：不打印任何 goal <b>提示行</b>——终态报告面板（裸 /goal）可查，回放头部不铺。
+     *
+     * <p>断言口径说明：简报原文是 {@code noneMatch(contains("goal"))}，但历史里的自动轮消息本身就回放成
+     * 「◎ goal 继续（自动轮，详情见评估轨迹）」一行（{@link #autoTurnMessageRendersAsSingleInfoLine}），那是历史正文的
+     * 如实回放、不是提示行，按原文写法实现正确也必红（实测）。故改为断言两类提示行都不出现：恢复行与「已失效」兜底行。
+     * 消息列表必须带自动轮痕迹——否则 {@code hasGoalTraces} 为 false、根本走不到「终态不打」那条分诊。
+     */
+    @Test void terminalRestoredPrintsNoGoalLine() {
+        ConversationState s = new ConversationState();
+        GoalStateSnapshot done = new GoalStateSnapshot(GoalPhase.SATISFIED, null, "迁移完成", 3, 25,
+                0, 0, 0, Instant.now(), List.of(), "全绿");
+        s.replayHistory(List.of(new UserMessage(GoalText.continuePrefix(1, 25)), new AssistantMessage("ok")),
+                "已恢复上次会话", done);
+        List<String> lines = drainPending(s);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("◎ goal 继续")), "前置：历史带 goal 痕迹且已回放，实际：" + lines);
+        assertTrue(lines.stream().noneMatch(l -> l.contains("上次会话有未完成 goal")),
+                "终态不打恢复提示行，也不得退回「已失效」兜底，实际：" + lines);
+    }
+
+    /** 无快照（旧版本会话 / 解析失败）但有痕迹：仍走原「已失效」提示——兜底路径不变。 */
+    @Test void nullSnapshotKeepsLegacyExpiredLine() {
+        ConversationState s = new ConversationState();
+        s.replayHistory(List.of(new UserMessage(GoalText.continuePrefix(1, 25)), new AssistantMessage("ok")),
+                "已恢复上次会话", null);
+        assertTrue(drainPending(s).stream().anyMatch(l -> l.contains("已失效")), "无快照有痕迹 → 旧会话仍走已失效");
     }
 
     private static List<String> drainPending(ConversationState s) {
