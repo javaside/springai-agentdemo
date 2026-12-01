@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.session.Session;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.SessionService;
 
@@ -17,7 +18,9 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.function.Supplier;
@@ -40,8 +43,8 @@ import java.util.regex.Pattern;
  *   <li>{@link #resume}：PAUSED(任一原因，含 RESTORED)→RUNNING，四族熔断计数清零并置下一自动轮 pending
  *       （无倒计时，决策点复检照旧）；其余相态 no-op（spec §3.4）；</li>
  *   <li>{@link #reset}：任意态→INACTIVE，换代（旧代回调作废），清 pending/deadline/evalInFlight/
- *       pauseReason/condition；<b>不落盘</b>——供 {@code switchContext} 换会话前调用，旧会话快照原样保留
- *       （spec §3.5）；</li>
+ *       pauseReason/condition 及轮次/计数/滚动记录/轨迹/账本等全部 goal 字段；<b>不落盘</b>——供
+ *       {@code switchContext} 换会话前调用，旧会话快照原样保留（spec §3.5）；</li>
  *   <li>{@link #onUserDispatch}：PAUSED 非 RESTORED→RUNNING 并重置熔断计数；<b>不置 pending</b>——
  *       用户轮结束后先评估该轮（评估输入含插话原文），verdict 再决定下一自动轮（spec §5.2）；
  *       PAUSED(RESTORED) 例外：只推进 dispatchSerial、不回 RUNNING、不清计数（spec §3.4）；</li>
@@ -53,7 +56,9 @@ import java.util.regex.Pattern;
  * <p><b>锁纪律</b>（照 {@code Interjections} 先例）：状态字段全部在 {@code synchronized(this)}
  * 内读写；锁内只改数据并经 {@link #changed} 推进版本，<b>锁外</b>才经 {@link #publish} 调
  * listener（UI 醒来要回读本对象的 synchronized 快照，锁内通知等于邀请死锁）；真实变化恰好记账
- * 一次，no-op 不推进版本；listener 抛出的 {@link RuntimeException} 被隔离成日志。
+ * 一次，no-op 不推进版本；listener 抛出的 {@link RuntimeException} 被隔离成日志。listener 之后
+ * <b>同步落盘</b>（{@link #persistIfBound}，spec §5.3）：IO 同样不进本类监视器，取快照 → 写盘由独立的
+ * {@link #persistLock} 串行（锁序 persistLock → this，别处不存在反向持锁），INACTIVE 一律不写不删键。
  *
  * <p><b>熔断矩阵</b>（spec §7 同时为真时原因唯一：STALLED &gt; ERROR &gt; EVALUATOR &gt; PROTOCOL）：
  * 四族独立计数——UNSATISFIED 停滞判定（PROGRESS=stalled <b>或本轮零工具调用</b>，后者是
@@ -111,6 +116,13 @@ public final class GoalManager implements UiChangeSource {
     private final AtomicLong uiVersion = new AtomicLong();
     /** goal 代号发源器；activate 一次 +1。 */
     private final AtomicLong goalIds = new AtomicLong();
+    /**
+     * 落盘串行锁：把 {@link #persistIfBound} 的「取快照 → 写盘」整体串行，<b>锁序 persistLock → this</b>
+     * （别处不存在反向持锁）。没有它，评估线程取了旧快照（turnsUsed=1）在 IO 上慢半拍，UI 线程取新
+     * 快照（turnsUsed=2）先写完，旧快照再落盘就把新状态盖回去（spec §5.3 线程契约）。独立于 {@code this}：
+     * IO 绝不进本类监视器，而快照又必须在 {@code this} 内取——只能再要一把在外层的锁。
+     */
+    private final Object persistLock = new Object();
 
     // 以下全部在 synchronized(this) 内读写
     private GoalPhase phase = GoalPhase.INACTIVE;
@@ -173,7 +185,15 @@ public final class GoalManager implements UiChangeSource {
         return uiVersion.incrementAndGet();
     }
 
-    /** 锁外发布变化：0 直接丢弃（no-op 路径根本不记账）；listener 异常只记日志。 */
+    /**
+     * 锁外发布变化：0 直接丢弃（no-op 路径根本不记账）；listener 异常只记日志。
+     *
+     * <p>listener 通知完<b>之后</b>同步落盘（spec §5.3 线程契约）：每一次真实状态变化都写，跑在调用方
+     * 线程（UI / 评估 / reactive），不引入写线程——免掉 {@code /exit} 时 {@code System.exit} 紧跟
+     * {@code view.run()} 还得等 flush 的问题。放在 listener 之后：UI 醒来要回读本对象状态，先让它看到
+     * 一致视图；落盘失败只 warn、不影响状态机，顺序上也不该挡 UI。快照在 {@link #persistIfBound}
+     * 落盘时刻锁内<b>现取</b>（不是变更时取），持锁等待期间的后续变化不会被旧快照盖掉。
+     */
     private void publish(long version) {
         if (version <= 0) return;
         try {
@@ -181,6 +201,7 @@ public final class GoalManager implements UiChangeSource {
         } catch (RuntimeException e) {
             log.warn("UI change listener failed at goal version {}", version, e);
         }
+        persistIfBound();
     }
 
     @Override
@@ -302,7 +323,10 @@ public final class GoalManager implements UiChangeSource {
      * 换会话前回到 INACTIVE：无条件清 condition/pauseReason/pending/deadline/evalInFlight 并换代
      * （旧代在途评估的迟到回调按 epoch 作废）。<b>不落盘</b>（Task 2 兑现）：旧会话的快照须原样保留
      * ——它可能正 PAUSED 等着 {@code /goal-resume} 回来恢复，这里若写 CLEARED 会把它抹掉（spec §3.5）。
-     * 轮次/滚动记录等由下一次 {@link #activate} 或 restoreFrom 自行覆写，这里不越俎。
+     *
+     * <p>轮次/四族计数/滚动记录/轨迹/账本等其余 goal 字段<b>一并清零</b>：INACTIVE 下它们本不该
+     * 有意义，留着只会让 {@code snapshot()}/{@code captureLocked()} 在「无 goal」时吐出旧 goal 的
+     * 残影——不该靠「后面总有人会覆写」活着，回到 INACTIVE 就是一个干净的 INACTIVE。
      * INFO 日志只在原本有 goal（phase≠INACTIVE）时打：换会话会无条件调到这里，无 goal 的会话是常态，
      * 此时并没有「旧会话快照」可保留，刷出来只会失真。
      */
@@ -317,6 +341,14 @@ public final class GoalManager implements UiChangeSource {
             autoTurnPending = false;
             gapDeadlineEpochMs = null;
             evalInFlight = false;
+            turnsUsed = 0;
+            stalledStreak = errorStreak = evalFailures = protocolFailures = 0;
+            history.clear();
+            evalTraces.clear();
+            lastEvalReason = null;
+            stateLedger = "";
+            lastSummary = "";
+            activatedAt = null;
             epoch = goalIds.incrementAndGet();
             version = changed();
         }
@@ -668,9 +700,20 @@ public final class GoalManager implements UiChangeSource {
     /** 锁内预算判定：预算 0=关闭、未注入 accumulator 时永不清算；对 activate 基线的增量计账。 */
     private boolean budgetExceededLocked() {
         if (config.tokenBudget() == 0 || usage == null) return false;
+        return spentLocked() >= config.tokenBudget();
+    }
+
+    /**
+     * 锁内预算口径的已花 token（相对 activate 基线的增量：Δprompt + Δcompletion）。未注入 accumulator
+     * 或未设 goal（无基线可言）时为 0。{@link #snapshot()}（面板显示）、{@link #budgetExceededLocked}
+     * （清算判定）与 {@link #captureLocked}（落盘）三处同一算式——只此一份，免得显示、判定、持久化
+     * 三个口径漂移。须持有监视器。
+     */
+    private long spentLocked() {
+        if (usage == null || condition == null) return 0;
         var snap = usage.snapshot();
         long spent = (snap.promptTokens() - basePromptTokens) + (snap.completionTokens() - baseCompletionTokens);
-        return spent >= config.tokenBudget();
+        return Math.max(0, spent);
     }
 
     /**
@@ -768,14 +811,9 @@ public final class GoalManager implements UiChangeSource {
     /** 面板/状态栏共用的一次性锁内快照（避免两次锁读撕裂）。 */
     public GoalStateSnapshot snapshot() {
         synchronized (this) {
-            long spent = 0;
-            if (usage != null && condition != null) {
-                var snap = usage.snapshot();
-                spent = (snap.promptTokens() - basePromptTokens) + (snap.completionTokens() - baseCompletionTokens);
-            }
             // recentTraces：onVerdict 放行时入账的评估轨迹 ≤8 条（面板「最近轨迹」的投影源）
             return new GoalStateSnapshot(phase, pauseReason, condition, turnsUsed, config.maxTurns(),
-                    Math.max(0, spent), config.tokenBudget(), stalledStreak, activatedAt,
+                    spentLocked(), config.tokenBudget(), stalledStreak, activatedAt,
                     List.copyOf(evalTraces), lastSummary);
         }
     }
@@ -794,6 +832,64 @@ public final class GoalManager implements UiChangeSource {
         this.sessionService = sessionService;
         this.sessionRepository = sessionRepository;
         this.sessionIdSupplier = sessionIdSupplier;
+    }
+
+    // ── 快照持久化（spec §4.3 / §5.3：挂 Session metadata，每次真实变化锁外同步写） ──────
+
+    /**
+     * 锁内取持久化快照。<b>须持有本类监视器</b>（读全部 goal 状态字段）；{@code List.copyOf} 给出
+     * 不可变副本，调用方拿到锁外用也不会被后续变化撕扯。{@code applyLocked}（反向写入）在 Task 3 的
+     * {@code restoreFrom} 里实现，这里只管出。
+     */
+    GoalPersistentState captureLocked() {
+        return new GoalPersistentState(GoalPersistentState.VERSION, condition, phase, pauseReason, turnsUsed,
+                stalledStreak, errorStreak, evalFailures, protocolFailures, stateLedger, lastEvalReason, lastSummary,
+                activatedAt, spentLocked(), List.copyOf(evalTraces), List.copyOf(history));
+    }
+
+    /**
+     * 落盘（包内，测试直调；生产由 {@link #publish} 在每次真实变化后自动调）。未 bind 仓库或
+     * sessionId supplier 时静默跳过（桩路径）；{@link #sessionService} 与落盘无关，可为 null。
+     *
+     * <p><b>纪律</b>（与评估结论落库同）：IO 绝不进本类监视器——锁内只取快照，{@code findById → 改
+     * metadata → save} 全在锁外；仓库异常只 {@code log.warn} 不抛，状态机已推进的事实不受影响。
+     *
+     * <p><b>INACTIVE 一律不写不删键</b>（spec §5.3）：{@code switchContext} 是 {@code reset()} → 换
+     * id → {@code restoreFrom()} 三步<b>非原子</b>。一个已过 epoch 门、正要落盘的迟到回调若在这窗口里
+     * 进锁取快照，拿到的是 <b>INACTIVE + 新 id</b>——此时写盘或删键都会抹掉目标会话的快照，随后
+     * {@code restoreFrom} 读到无键、目标会话的 goal 直接丢失。INACTIVE 不写，窗口无论怎么交错都伤不到
+     * 目标会话。
+     *
+     * <p><b>Session 不存在 → debug 跳过、不 warn</b>：Session 记录由 {@code SessionMemoryAdvisor} 在
+     * <b>首个回合开始时</b>才创建，全新会话上 {@code /goal} 的 activate / takeAutoTurn 两次落盘都找
+     * 不到 Session，直到第一轮结束才第一次真写盘——这是常态路径。进程在首个自动轮结束前被杀则该
+     * goal 无快照，是已接受的风险（spec §5.3），不去「修」。
+     *
+     * <p><b>锁序 persistLock → this</b>：{@link #persistLock} 把「取快照 → 写盘」整体串行，且快照在
+     * <b>落盘时刻</b>锁内现取（不是变更时取）：评估线程与 UI 线程交错时，后拿到 persistLock 的一定
+     * 取到当下最新状态写盘，先取的旧快照不可能后写覆盖新快照（{@code staleWriteCannotOverwriteNewerSnapshot}）。
+     */
+    void persistIfBound() {
+        var repo = sessionRepository; var sidSup = sessionIdSupplier;
+        if (repo == null || sidSup == null) return;
+        synchronized (persistLock) {
+            GoalPersistentState snap; String sid;
+            synchronized (this) {                          // 落盘时刻现取（不是变更时取）
+                if (phase == GoalPhase.INACTIVE) return;   // INACTIVE 一律不写不删（spec §5.3 窗口）
+                sid = sidSup.get(); snap = captureLocked();
+            }
+            if (sid == null) return;
+            try {
+                Session cur = repo.findById(sid);
+                if (cur == null) { log.debug("goal 快照跳过：session {} 尚未创建", sid); return; }
+                Map<String, Object> meta = new HashMap<>(cur.metadata() == null ? Map.of() : cur.metadata());
+                meta.put(GoalPersistentState.METADATA_KEY, snap.toJson());
+                repo.save(Session.builder().id(sid).createdAt(cur.createdAt()).expiresAt(cur.expiresAt())
+                        .metadata(Map.copyOf(meta)).build());
+            } catch (RuntimeException e) {
+                log.warn("goal 快照落盘失败（session={}）：{}", sid, e.toString());
+            }
+        }
     }
 
     /**
