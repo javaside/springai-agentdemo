@@ -1,5 +1,9 @@
 package io.github.javaside.springai.codetui.ui;
 
+import io.github.javaside.springai.codetui.agent.goal.GoalPhase;
+import io.github.javaside.springai.codetui.agent.goal.GoalStateSnapshot;
+import io.github.javaside.springai.codetui.agent.goal.GoalText;
+import io.github.javaside.springai.codetui.agent.goal.PauseReason;
 import io.github.javaside.springai.codetui.agent.seam.AgentListener;
 import io.github.javaside.springai.codetui.agent.seam.AskRequest;
 import io.github.javaside.springai.codetui.agent.seam.ModalRequest;
@@ -321,28 +325,54 @@ public final class ConversationState implements AgentListener, UiChangeSource {
      * -c 恢复启动：把历史消息回放进 scrollback（仿 Claude Code --continue），直观重现上次对话，
      * 而非只提示「已恢复 N 条」。转换出的定稿行走正常输出队列通道下沉，故排在欢迎横幅之后、首条新输入之前。
      * 同时从历史里最后一次 TodoWrite 调用重建 todo 面板——面板状态不落盘，仅靠回放重建，
-     * 见 {@link HistoryReplay#lastTodoSnapshot}。头部检测到 goal 痕迹（自动轮/评估标记，
-     * {@link HistoryReplay#hasGoalTraces}）时追加一行「已失效」提示。空历史则什么都不做。
+     * 见 {@link HistoryReplay#lastTodoSnapshot}。goal 提示行按 {@link #replayHistory(List, String, GoalStateSnapshot)}
+     * 三参口径分诊，本重载等价于「无快照」（未恢复出 goal）。
      */
     public void replayHistory(List<Message> messages) {
         replayHistory(messages, "已恢复上次会话");
     }
 
-    /** header 参数化：/resume 面板恢复任意会话时「上次会话」措辞不准（启动 -c 与运行期 /resume /fork 分歧）。 */
+    /** header 参数化：/resume 面板恢复任意会话时「上次会话」措辞不准（启动 -c 与运行期 /resume /fork 分歧）。等价于无快照。 */
     public void replayHistory(List<Message> messages, String header) {
+        replayHistory(messages, header, null);
+    }
+
+    /**
+     * goal 提示行分诊（spec §3.5），{@code restoredGoal} 是调用方从目标会话恢复出的 goal 快照：
+     * <ul>
+     *   <li>{@code PAUSED(RESTORED)}（目标会话带非终态快照）→ 「上次会话有未完成的 goal：&lt;条件&gt;（N/M 轮）—
+     *       已暂停，/goal-resume 继续 · /goal-stop 放弃」：goal 没失效、它就在那儿，两个出口都给出来；</li>
+     *   <li>终态（目标会话的 goal 上次已结束）→ 不打任何 goal 行：终态报告裸 {@code /goal} 可查，回放头部不铺；</li>
+     *   <li>{@code null}（无快照 / 坏快照 / goal 未装配）且历史有 goal 痕迹（{@link HistoryReplay#hasGoalTraces}）
+     *       → 原「已失效」提示：这是旧版本会话（goal 尚未落盘的年代）或快照损坏的兜底——不说清楚，
+     *       用户会一直等一个永远不会来的自动轮。无痕迹则什么都不打。</li>
+     * </ul>
+     *
+     * <p><b>恢复提示行不受回放正文为空影响</b>（终审 Minor #2）：历史只剩 SYSTEM 消息 / 事件表为空时
+     * {@code toReplayLines} 给出空正文，但 goal 就在那儿等 {@code /goal-resume}——提示行若跟着正文一起被早返回吞掉，
+     * 面板之外再无入口能发现它。故 RESTORED 提示行在场时即使正文为空也走完整结构（头行 + 提示行 + 尾行）；
+     * 其余情形（无快照 / 终态）正文为空仍什么都不打——每次 {@code -c} 打开空会话不该凭空多出头尾两行。
+     */
+    public void replayHistory(List<Message> messages, String header, GoalStateSnapshot restoredGoal) {
         List<OutputLine> body = HistoryReplay.toReplayLines(messages);
-        if (body.isEmpty()) return;
+        boolean restoredHint = restoredGoal != null && restoredGoal.phase() == GoalPhase.PAUSED
+                && restoredGoal.pauseReason() == PauseReason.RESTORED;
+        if (body.isEmpty() && !restoredHint) return;
         List<String> lastTodo = HistoryReplay.lastTodoSnapshot(messages);
         boolean goalTraces = HistoryReplay.hasGoalTraces(messages);
         Change change;
         synchronized (this) {
             pending.add(new OutputLine("↺ " + header + "（" + HistoryReplay.userTurns(messages) + " 轮对话）",
                     OutputLine.Kind.INFO));
-            if (goalTraces) {
-                // goal 只活在进程内存态（spec §1「退出即失」）：历史里有痕迹就说明上次有个没跑完的
-                // goal、它已经不在了。不说清楚，用户会一直等一个永远不会来的自动轮。
+            if (restoredHint) {
+                // 条件与轮次取自快照而非历史：历史里的「目标：」行只是 prompt 正文，轮次更只在 Manager 状态机里。
+                pending.add(new OutputLine("上次会话有未完成的 goal：" + restoredGoal.condition()
+                        + "（" + restoredGoal.turnsUsed() + "/" + GoalText.limitText(restoredGoal.maxTurns()) + " 轮）"
+                        + "— 已暂停，/goal-resume 继续 · /goal-stop 放弃", OutputLine.Kind.INFO));
+            } else if (restoredGoal == null && goalTraces) {
                 pending.add(new OutputLine("上次会话有未完成 goal，已失效", OutputLine.Kind.INFO));
             }
+            // restoredGoal 非 null 且非 PAUSED(RESTORED)：终态（或理论上不该出现的 RUNNING）——不打 goal 行。
             pending.addAll(body);
             pending.add(new OutputLine("──── 以上为历史 · 可继续对话，或 /continue 续跑未完成的计划 ────",
                     OutputLine.Kind.INFO));

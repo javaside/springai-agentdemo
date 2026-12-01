@@ -422,7 +422,12 @@ public final class CodeTuiView extends InlineApp {
             new SlashCommand("/diff", "查看工作树改动（git diff + 未跟踪清单，不经模型）"),
             new SlashCommand("/fork",    "分叉当前会话（历史复制到新会话，原会话保留）"),
             new SlashCommand("/tasks",   "查看后台任务（可展开结果 / 终止）"),
-            new SlashCommand("/goal",    "设定/查看目标循环（/goal stop 清除）"),
+            // /goal 必须排在 /goal-pause /goal-resume /goal-stop 之前：与上面 /skill·/skills 同一个坑——
+            // 补全菜单默认高亮首个前缀匹配，/goal-* 若排在前，输入 "/goal" 直接回车会误选成暂停（spec §3.1）。
+            new SlashCommand("/goal",     "目标循环：/goal <条件> 设定 · 裸 /goal 查看状态"),
+            new SlashCommand("/goal-pause",  "暂停目标循环（等同 Esc 一次；/goal-resume 恢复）"),
+            new SlashCommand("/goal-resume", "从暂停处恢复目标循环（含重启后恢复的会话）"),
+            new SlashCommand("/goal-stop",   "停止并清除目标循环"),
             new SlashCommand("/continue", "继续执行上一批未完成的计划"),
             new SlashCommand("/queue",   "排到下一回合再发（默认 Enter 是立即插话）"),
             new SlashCommand("/help",    "显示可用命令与快捷键"),
@@ -505,6 +510,9 @@ public final class CodeTuiView extends InlineApp {
                 CONTEXT_USAGE_DEBOUNCE,
                 () -> coordinator.onUiChanged(UiDirty.VIEW));
         bindChangeSources();
+        // -c 启动的 goal 恢复发生在 View 构造之前（CodeTuiApplication：restoreFrom → replayHistory → new View）：
+        // 此刻 goal 可能已经是恢复出来的 PAUSED(RESTORED) 或终态，首批差分的基线必须从这里起算（见方法注释）。
+        seedGoalNoticeBaseline();
     }
 
     /**
@@ -2184,32 +2192,7 @@ public final class CodeTuiView extends InlineApp {
             return EventResult.HANDLED;
         }
         if (k.isCancel()) {
-            boolean running = !state.isIdle();
-            int dropped = state.queuedCount();
-            // 用户主动取消：置位抑制本拍忙→闲下降沿的「已完成」提示（他刚按过键，必然在场）。
-            if (running || dropped > 0) userCancelledSinceLastTick = true;
-            // 未送达 + 已送达的插话一起要回来，<b>回填输入框而不是丢弃</b>：按 Esc 通常正是
-            // 「别跑了，听我的」，那句话不该跟着一起没。已送达的那条尤其不能丢——取消走 doOnCancel，
-            // handleComplete 不跑、没人补它进历史，不还给用户就是模型看过、历史没有、用户也拿不回来。
-            List<String> refill = onSubmit.takeBackInterjections();
-            if (current != null) { current.dispose(); current = null; }
-            state.cancelCurrent();
-            state.clearQueued();                         // 取消时一并清空排队消息
-            if (!refill.isEmpty()) {
-                // 回填的插话是<b>展开后</b>的全文（提交时 [TEXTn] 已还原）：超长条目必须
-                // 重新折叠登记，否则取消一次就把几千行日志灌回输入框、界面再次被顶飞。
-                StringBuilder b = new StringBuilder();
-                for (String s : refill) {
-                    if (b.length() > 0) b.append('\n');
-                    b.append(shouldCollapsePaste(s) ? registerTextPlaceholder(s) : s);
-                }
-                inputState.setText(b.toString());
-                inputState.moveCursorToEnd();            // 光标落在文末：用户多半要接着改一改重发
-            }
-            state.setNotice(running || dropped > 0
-                    ? "已取消当前回合" + (dropped > 0 ? "，丢弃 " + dropped + " 条排队" : "")
-                            + (refill.isEmpty() ? "" : "，插话已放回输入框")
-                    : "");
+            cancelCurrentTurnForUser();
             goalOnEsc();                         // goal 两级 Esc（Task 11）：真实转移才覆写上面的通用提示
             return EventResult.HANDLED;
         }
@@ -2251,6 +2234,48 @@ public final class CodeTuiView extends InlineApp {
         slashIndex = 0;
         histIndex = history.size();       // 非 ↑↓ 的按键（含左右移动/编辑）退出回溯态
         return EventResult.UNHANDLED;
+    }
+
+    /**
+     * 用户正面叫停在飞回合：<b>Esc 第一级的完整取消体</b>（置位 {@link #userCancelledSinceLastTick}、插话回填
+     * 输入框、{@code current.dispose()}、{@code state.cancelCurrent()}、清排队、通用「已取消当前回合」notice）。
+     * 两处调用：输入框 Esc 分支，与 {@code /goal-pause}（spec §3.3 硬停）。
+     *
+     * <p><b>为什么 /goal-pause 复用这一体而不是另写一份</b>：用户敲「暂停」要的就是 Esc 的效果——在飞回合
+     * 立刻停、没送达的插话还给我、排队消息一并清。另写一份取消逻辑迟早与 Esc 路径漂移（回填、占位符重折叠、
+     * 「已完成」抑制这些细节漏一处就是回归），所以抽出来共用；区别只在 goal 侧原因记 {@code COMMAND} 而非
+     * {@code ESC}，提示换成命令版——那两件事由调用方（{@link #goalPauseByCommand}）在调完本方法后处理。
+     * <b>本方法不含 {@link #goalOnEsc}</b>：那是 Esc 专属的两级升级语义，命令路径不走。
+     *
+     * <p>与 {@link #cancelTurnFor}（模态请求发起的取消：先唤醒阻塞的工具线程）是两条路径，本方法不碰模态队列。
+     */
+    private void cancelCurrentTurnForUser() {
+        boolean running = !state.isIdle();
+        int dropped = state.queuedCount();
+        // 用户主动取消：置位抑制本拍忙→闲下降沿的「已完成」提示（他刚按过键，必然在场）。
+        if (running || dropped > 0) userCancelledSinceLastTick = true;
+        // 未送达 + 已送达的插话一起要回来，<b>回填输入框而不是丢弃</b>：按 Esc 通常正是
+        // 「别跑了，听我的」，那句话不该跟着一起没。已送达的那条尤其不能丢——取消走 doOnCancel，
+        // handleComplete 不跑、没人补它进历史，不还给用户就是模型看过、历史没有、用户也拿不回来。
+        List<String> refill = onSubmit.takeBackInterjections();
+        if (current != null) { current.dispose(); current = null; }
+        state.cancelCurrent();
+        state.clearQueued();                         // 取消时一并清空排队消息
+        if (!refill.isEmpty()) {
+            // 回填的插话是<b>展开后</b>的全文（提交时 [TEXTn] 已还原）：超长条目必须
+            // 重新折叠登记，否则取消一次就把几千行日志灌回输入框、界面再次被顶飞。
+            StringBuilder b = new StringBuilder();
+            for (String s : refill) {
+                if (b.length() > 0) b.append('\n');
+                b.append(shouldCollapsePaste(s) ? registerTextPlaceholder(s) : s);
+            }
+            inputState.setText(b.toString());
+            inputState.moveCursorToEnd();            // 光标落在文末：用户多半要接着改一改重发
+        }
+        state.setNotice(running || dropped > 0
+                ? "已取消当前回合" + (dropped > 0 ? "，丢弃 " + dropped + " 条排队" : "")
+                        + (refill.isEmpty() ? "" : "，插话已放回输入框")
+                : "");
     }
 
     /**
@@ -2684,6 +2709,10 @@ public final class CodeTuiView extends InlineApp {
             else dispatch(prompt, null);
             return;
         }
+        // goal 三条独立命令（连字符、整行 equals，spec §4.1）：与下面的 "/goal " 前缀分支互不重叠，紧挨着放便于阅读。
+        if (cmd.equals("/goal-pause"))  { clearInput(); goalPauseByCommand(); return; }
+        if (cmd.equals("/goal-resume")) { clearInput(); goalResumeByCommand(); return; }
+        if (cmd.equals("/goal-stop"))   { clearInput(); clearGoal("goal-stop"); return; }
         if (cmd.equals("/goal") || cmd.startsWith("/goal ")) {   // 目标循环：参数切分照 /queue 先例（cmd 是整行 strip 后文本）
             clearInput();
             handleGoalCommand(cmd.substring("/goal".length()).strip());
@@ -2811,11 +2840,12 @@ public final class CodeTuiView extends InlineApp {
         }
     }
 
-    // ── /goal 命令面（Task 10；空闲批槽/Esc 接线在 Task 11） ─────────────
+    // ── /goal 命令面（Task 10；空闲批槽/Esc 接线在 Task 11；pause/resume/stop 在暂停·恢复 spec §3.1–§3.4） ──
 
     /**
      * {@code /goal} 分发：{@code /goal <条件>} 设定（activate 立即立起状态；首轮自动轮由空闲批的
-     * goal 槽发出，忙碌时同样成立）、{@code /goal stop|clear} 清除、裸 {@code /goal} 打开状态面板。
+     * goal 槽发出，忙碌时同样成立）、{@code /goal stop|clear} 清除（隐藏别名，清除体与 {@code /goal-stop} 共用
+     * {@link #clearGoal}）、裸 {@code /goal} 打开状态面板（INACTIVE 时是多行用法块，spec §3.2）。
      *
      * <p>设定<b>刻意不设忙碌闸门</b>：activate 只改 Manager 状态机，不发模型调用、不碰在飞回合——
      * 「跑着长任务时先把目标挂上」恰是主场景。条件超 4000 字符在 View 预判（Manager 也会拒，
@@ -2826,18 +2856,7 @@ public final class CodeTuiView extends InlineApp {
         GoalManager gm = onSubmit.goal();
         if (gm == null) { state.setNotice("goal 未启用"); return; }
         if (rest.isEmpty()) { printGoalPanel(gm.snapshot()); return; }
-        if (rest.equals("clear") || rest.equals("stop")) {
-            GoalStateSnapshot before = gm.snapshot();
-            // M4 守卫扩到终态：clear() 对 CLEARED/SATISFIED 等终态是 no-op，再打「已清除」是谎报——
-            // 终态时循环早已结束，无事可清；终态报告面板仍可裸 /goal 查看。
-            if (before.phase() == GoalPhase.INACTIVE || before.phase().isTerminal()) {
-                state.setNotice("没有进行中的 goal（终态报告可用 /goal 查看）");
-                return;
-            }
-            gm.clear(rest);                        // via 记实际子命令（stop/clear），审计日志可分辨
-            state.pushInfo("◎ goal 已清除：" + before.condition());
-            return;
-        }
+        if (rest.equals("clear") || rest.equals("stop")) { clearGoal(rest); return; }
         if (rest.length() > 4000) { state.setNotice("条件超 4000 字符（当前 " + rest.length() + "），请精简"); return; }
         if (onSubmit.permissionMode() == PermissionMode.DEFAULT) {   // 循环的自动轮会提交工具调用：
             // DEFAULT 档每轮都要人点批准，「自主循环」实际退化为「每轮被打断」。不说这句，
@@ -2854,17 +2873,102 @@ public final class CodeTuiView extends InlineApp {
     }
 
     /**
+     * 清除 goal：{@code /goal stop} / {@code /goal clear}（隐藏别名，via 记实际子命令，审计日志可分辨）与
+     * {@code /goal-stop}（菜单项，spec §3.1）三条入口共用这一份清除体。
+     */
+    private void clearGoal(String via) {
+        GoalManager gm = onSubmit.goal();
+        if (gm == null) { state.setNotice("goal 未启用"); return; }
+        GoalStateSnapshot before = gm.snapshot();
+        // M4 守卫扩到终态：clear() 对 CLEARED/SATISFIED 等终态是 no-op，再打「已清除」是谎报——
+        // 终态时循环早已结束，无事可清；终态报告面板仍可裸 /goal 查看。
+        if (before.phase() == GoalPhase.INACTIVE || before.phase().isTerminal()) {
+            state.setNotice("没有进行中的 goal（终态报告可用 /goal 查看）");
+            return;
+        }
+        gm.clear(via);
+        state.pushInfo("◎ goal 已清除：" + before.condition());
+    }
+
+    /**
+     * {@code /goal-pause}（spec §3.3 硬停）：RUNNING → 先走 {@link #cancelCurrentTurnForUser}（与 Esc 第一级
+     * <b>同一个取消体</b>：在飞回合真停、插话回填、排队清空），再 {@code pauseByCommand()} 记 PAUSED(COMMAND)。
+     *
+     * <p><b>仅 RUNNING 才碰回合</b>：其余相位只给一句说明为什么不能暂停，在飞的回合原样留着——
+     * 没有 goal 却把用户的回合掐掉，是「按了个查看命令、活没了」这种最坏的一种惊讶。
+     * 原因记 COMMAND 而非 ESC：Esc 对 PAUSED(COMMAND) 不升级，放弃须显式 {@code /goal-stop}——
+     * 否则「/goal-pause 后顺手 Esc 掐回合」会把整个 goal 取消掉。
+     */
+    private void goalPauseByCommand() {
+        GoalManager gm = onSubmit.goal();
+        if (gm == null) { state.setNotice("goal 未启用"); return; }
+        if (gm.phase() != GoalPhase.RUNNING) {
+            state.setNotice(pauseRefusalText(gm));
+            return;
+        }
+        cancelCurrentTurnForUser();
+        gm.pauseByCommand();
+        state.setNotice("◎ goal 已暂停，/goal-resume 继续 · /goal-stop 放弃");
+    }
+
+    /** 非 RUNNING 下 {@code /goal-pause} 的拒绝文案：INACTIVE / PAUSED（带原因与出路）/ 终态（带相位）各一句。 */
+    private static String pauseRefusalText(GoalManager gm) {
+        GoalStateSnapshot s = gm.snapshot();
+        if (s.phase() == GoalPhase.INACTIVE) return "尚未设定 goal：/goal <条件> 设定";
+        if (s.phase() == GoalPhase.PAUSED) {
+            return "goal 已暂停（" + s.pauseReason() + "），/goal-resume 恢复";
+        }
+        return "goal 已结束（" + s.phase() + "），/goal <条件> 设定新目标";
+    }
+
+    /**
+     * {@code /goal-resume}（spec §3.4）：仅 PAUSED（任一原因，含跨会话恢复的 RESTORED）→ RUNNING，
+     * {@code resume()} 置 pending、清四族熔断计数、无倒计时——下一个空闲批的 goal 槽即派发自动轮。
+     * 其余相位只提示不动。
+     *
+     * <p><b>刻意不调 {@link #goalUserDispatch()}</b>：那是「用户发消息」的对话边界，会<b>清掉挂起的自动轮</b>
+     * （排队用户消息作废待发轮，spec §5.2）——恢复要的恰恰相反，是让 pending 立刻被空闲批消费。
+     * 也不直接 {@code dispatch}：自动轮派发只发生在 UI 线程空闲批（红线），忙碌时先置 pending、等空闲。
+     */
+    private void goalResumeByCommand() {
+        GoalManager gm = onSubmit.goal();
+        if (gm == null) { state.setNotice("goal 未启用"); return; }
+        GoalPhase phase = gm.phase();
+        if (phase == GoalPhase.INACTIVE) { state.setNotice("尚未设定 goal：/goal <条件> 设定"); return; }
+        if (phase.isTerminal()) { state.setNotice("goal 已结束（" + phase + "），/goal <条件> 设定新目标"); return; }
+        if (phase == GoalPhase.RUNNING) { state.setNotice("goal 正在运行"); return; }
+        gm.resume();
+        state.setNotice("◎ goal 已恢复，下一轮自动继续");
+    }
+
+    /**
+     * 裸 {@code /goal} 且从未设定（INACTIVE）时的多行用法块（spec §3.2）。
+     *
+     * <p><b>为什么走 scrollback 而不是 notice</b>：五行用法塞不进一行小字，原 notice 版用户体感「什么都没有」；
+     * 三条新命令若只藏在补全菜单里，不敲 {@code /} 的人永远发现不了——这是它们在界面上唯一主动露脸的地方。
+     */
+    private void printGoalUsage() {
+        state.pushInfo("◎ goal 用法：");
+        state.pushInfo("  /goal <条件>    设定目标，agent 跨轮自主推进直到评估器判定达成");
+        state.pushInfo("  /goal           查看状态");
+        state.pushInfo("  /goal-pause     暂停（等同 Esc 一次）");
+        state.pushInfo("  /goal-resume    从暂停处恢复");
+        state.pushInfo("  /goal-stop      停止并清除");
+    }
+
+    /**
      * goal 状态面板（scrollback 逐行，非 live 面板——live 指示走状态栏 leading）。
      *
      * <p>包级可见便于测试直接喂手工快照（{@code GoalStateSnapshot} 是公共 record；真快照的
      * recentTraces 由 Manager 在 onVerdict 放行时入账）。
-     * INACTIVE（从未设定）不铺面板——空条件的面板全是 null/0，给一句用法提示更有用；
+     * INACTIVE（从未设定）不铺面板——空条件的面板全是 null/0，改打多行用法块（{@link #printGoalUsage}）；
      * 终态<b>照常铺</b>：终态报告（条件/相位/结论）必须活到用户敲下一个 goal 为止，
-     * 否则「为什么停了」在界面上无迹可查。
+     * 否则「为什么停了」在界面上无迹可查。末尾按相位追加一行「可用」（spec §3.2）：
+     * 面板是用户查看 goal 状态的地方，顺手告诉他此刻能做什么。
      */
     void printGoalPanel(GoalStateSnapshot s) {
         if (s.phase() == GoalPhase.INACTIVE || s.condition() == null) {
-            state.setNotice("尚未设定 goal：/goal <条件> 设定，/goal stop 清除");
+            printGoalUsage();
             return;
         }
         state.pushInfo("◎ goal：" + s.condition());
@@ -2880,6 +2984,17 @@ public final class CodeTuiView extends InlineApp {
                 state.pushInfo("  " + t.turn() + ". " + t.verdict() + " — " + t.reason());
             }
         }
+        state.pushInfo(goalAvailableActions(s));
+    }
+
+    /**
+     * 面板末尾的「可用」行，按相位给出此刻真正能做的操作（spec §3.2）：RUNNING 可暂停/放弃，PAUSED 可恢复/放弃，
+     * 终态只能设新目标。不列此刻无效的命令——用户照着一行敲下去却被拒绝，比不列更糟。
+     */
+    private static String goalAvailableActions(GoalStateSnapshot s) {
+        if (s.phase() == GoalPhase.RUNNING) return "  可用：/goal-pause · /goal-stop";
+        if (s.phase() == GoalPhase.PAUSED) return "  可用：/goal-resume · /goal-stop";
+        return "  可用：/goal <条件> 设定新目标";
     }
 
     /** 面板状态行：PAUSED 带原因（如 {@code PAUSED(ESC)}），其余直接枚举名；轮次一律 N/M（无上限 → N/∞）。 */
@@ -2983,6 +3098,33 @@ public final class CodeTuiView extends InlineApp {
     private PauseReason lastGoalPauseReason;
 
     /**
+     * 把变迁差分的基线播种成<b>此刻</b>的 goal 快照（{@link #goalNoticeIfTransitioned} 的对照起点）。只在 UI 线程调
+     * （构造线程 / 输入事件线程），读一次锁内快照即可。
+     *
+     * <p><b>为什么需要</b>（终审 Important #1）：{@code -c} 启动在 View 构造<b>之前</b>就 {@code restoreFrom}
+     * （{@code CodeTuiApplication}：assemble → restoreFrom → replayHistory → new View），{@code /resume} / {@code /fork}
+     * 则在 {@link #switchToSession} 里换到目标会话的 goal——两条路径落到 View 手上的都是一个<b>已经在那里</b>的相位，
+     * 不是用户在本界面里做出来的变迁。不播种则基线停在 null / 上一个会话的相位，首批差分必为真：恢复出终态就打一行
+     * 「◎ goal 终态：SATISFIED — …」（spec §3.5：终态不打印，面板可查），而且上一会话恰好也是同终态时又不打——
+     * 同一个快照两种结果。
+     *
+     * <p>goal 未装配或 INACTIVE 写 null：字段初值即 null，「无 goal」就该是同一个基线（INACTIVE 相位本身从不打行，
+     * 写 null 还是 INACTIVE 行为相同，取与初值一致的那个）。一次 {@code snapshot()} 定相位与原因，不拆成
+     * {@code phase()} + {@code snapshot()} 两次进锁——两次之间若有变迁，基线会记下半新半旧的一对。
+     */
+    private void seedGoalNoticeBaseline() {
+        GoalManager gm = onSubmit.goal();
+        GoalStateSnapshot s = gm == null ? null : gm.snapshot();
+        if (s == null || s.phase() == GoalPhase.INACTIVE) {
+            lastGoalPhase = null;
+            lastGoalPauseReason = null;
+        } else {
+            lastGoalPhase = s.phase();
+            lastGoalPauseReason = s.pauseReason();
+        }
+    }
+
+    /**
      * goal 变迁一行式总结（spec §3.4）：对比上次快照的 phase/pauseReason，变迁进<b>终态</b>或
      * <b>PAUSED</b> 时 {@code pushInfo} 一行进 scrollback——
      * <ul>
@@ -2992,6 +3134,7 @@ public final class CodeTuiView extends InlineApp {
      * 与 dirty bits 无关，纯靠快照差分（评估回调改状态机 → publish 唤醒批 → 这里看到差分），
      * 重复调用不重复打印。挂在批顶（每批一次）；goalSlotTick 的决策点熔断（takeAutoTurn 进终态）
      * 发生在批中，故槽后还有一次补算——终态后动画帧停摆，只靠批顶那次可能要等下一次用户输入。
+     * 差分基线的起点由 {@link #seedGoalNoticeBaseline} 播种（构造末尾 / 换会话后），不是恒为 null。
      */
     private void goalNoticeIfTransitioned() {
         GoalManager gm = onSubmit.goal();
@@ -3009,7 +3152,10 @@ public final class CodeTuiView extends InlineApp {
                     + "，token " + s.tokenSpent() + (s.tokenBudget() > 0 ? "/" + s.tokenBudget() : "") + "）";
             state.pushInfo("◎ goal 终态：" + phase.name()
                     + (summary.isEmpty() ? "" : " — " + summary) + stats);
-        } else if (phase == GoalPhase.PAUSED && reason != null) {
+        } else if (phase == GoalPhase.PAUSED && reason != null && reason != PauseReason.RESTORED) {
+            // 进入 PAUSED(RESTORED) 不打总结行（spec §3.5）：它不是用户在界面里做的一个动作，而是换会话/
+            // -c 启动时从快照落回来的状态——那一拍 replayHistory 已经打了「上次会话有未完成的 goal…已暂停，
+            // /goal-resume 继续 · /goal-stop 放弃」提示行，这里再打一行「◎ goal 已暂停（RESTORED）」就是双份。
             String summary = s.lastSummary();
             state.pushInfo("◎ goal 已暂停（" + reason + "）" + (summary.isEmpty() ? "" : "：" + summary));
         }
@@ -4607,11 +4753,25 @@ public final class CodeTuiView extends InlineApp {
         } else {
             pushClearDegradedNotice();
         }
-        // 步骤 7：回放（空历史 no-op）；头行区分恢复/分叉（分叉只报原 id 前 8 位，spec 定案——整串太长刷屏）
+        // 步骤 7：回放（空历史 no-op）；头行区分恢复/分叉（分叉只报原 id 前 8 位，spec 定案——整串太长刷屏）。
+        // goal 快照紧跟 switchContext 之后取：switchContext 末尾已 restoreFrom(target)，此刻相位即目标会话的 goal。
         String header = (sourceIdForNotice == null) ? "已恢复会话"
                 : "已分叉会话（源自 " + sourceIdForNotice.substring(0, Math.min(8, sourceIdForNotice.length()))
                         + "…，原会话保留）";
-        state.replayHistory(onSubmit.sessionMessages(targetId), header);
+        state.replayHistory(onSubmit.sessionMessages(targetId), header, restoredGoalSnapshot());
+        // 步骤 7 之后播种变迁差分基线：目标会话的 goal（PAUSED(RESTORED) / 终态）是「切过来的现状」而非本界面的变迁，
+        // 不播种则下一批拿上一个会话的相位做差分，终态会话首批必打「◎ goal 终态：…」（与 -c 同一个坑，见方法注释）。
+        seedGoalNoticeBaseline();
+    }
+
+    /**
+     * 供 {@link #switchToSession} 回放头部打印 goal 提示行用的快照：目标会话恢复出了 goal（{@code goal()} 已装配且
+     * 相位非 INACTIVE）→ 返回 {@code snapshot()}，由 {@code replayHistory} 按 PAUSED(RESTORED)/终态分诊；
+     * INACTIVE（目标会话无快照）或 goal 未装配 → {@code null}，回放走「有痕迹 → 已失效」的旧会话兜底。
+     */
+    private GoalStateSnapshot restoredGoalSnapshot() {
+        GoalManager gm = onSubmit.goal();
+        return (gm != null && gm.phase() != GoalPhase.INACTIVE) ? gm.snapshot() : null;
     }
 
     /** 面板渲染：标题 + 每会话一行（★ 当前 · 本地时间 · 摘要）。模态前置时收起（同 /tasks）。 */

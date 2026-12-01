@@ -146,7 +146,10 @@ class GoalManagerEvalStoreTest {
             return true;
         }
         @Override public Session save(Session s) { throw new UnsupportedOperationException(); }
-        @Override public Session findById(String id) { throw new UnsupportedOperationException(); }
+        // findById 返 null 而非抛：GoalManager.publish 每次状态变化都走 persistIfBound → findById，本桩无 Session
+        // 记录，null 走 debug「尚未创建」跳过（与 RecordingStore.findById 同口径）；抛则每个用例的 activate 都打一行
+        // 「goal 快照落盘失败」WARN。本类只观测评估结论落库（replaceEvents CAS），不测快照落盘。
+        @Override public Session findById(String id) { return null; }
         // 官方 2.1.0 新抽象方法：本桩不走这些路径，给最小实现
         @Override public boolean saveIfAbsent(Session s) { return false; }
         @Override public List<Session> findByMetadata(String name, String value) { return List.of(); }

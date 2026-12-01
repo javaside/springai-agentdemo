@@ -39,6 +39,7 @@
 | 长期记忆 | `AutoMemoryTools` *(lib)* | `MemoryPrompt` | [18](#18-长期记忆) |
 | 终端注意提示 | `CodeTuiView.advanceAttention` | `ui.AttentionTracker`、`ui.TerminalAttention` | [19](#19-终端注意提示) |
 | 系统提示词 | `AgentTools.SYSTEM_TEMPLATE` | `ProjectInstructions`、`MemoryPrompt` | [20](#20-系统提示词组成) |
+| 目标循环 /goal（含 pause/resume/stop） | `CodeTuiView.handleGoalCommand` 等四分支 | `agent.goal.GoalManager`、`GoalEvaluationRunner`、`GoalPersistentState` | [21](#21-目标循环goal) |
 
 ---
 
@@ -372,6 +373,7 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 | `/diff` | daemon 线程 `runDiff`：`GitSnapshot.capture`（`diff HEAD` + 未跟踪列名/字节数）→ `pushRawLines` 按 `Kind.DIFF` ≤200 行/批逐字下沉（`diffEpoch` 代际守卫：/clear 与会话切换换代、在飞批次弃写；`diffRunning` 单飞） | 无（只读，daemon 下沉；**Esc 不取消**——git 亚秒级） |
 | `/fork` | `forkSession(currentSessionId)` + `switchToSession` 切换序列 | `!isBusy()`；空会话提示不分叉 |
 | `/tasks` | `openTasksPanel()` | **刻意无闸门**（后台任务与回合两套线程，忙时恰是最想看的时刻） |
+| `/goal` `/goal-pause` `/goal-resume` `/goal-stop` | 裸 `/goal` → `printGoalPanel`（INACTIVE 打用法块、否则面板末行列可用操作）；`/goal <条件>` → `gm.activate`；隐藏别名 `/goal stop`/`clear` 与 `/goal-stop` 共用 `clearGoal()`；三条连字符命令各占一条整行 equals 分支：`goalPauseByCommand()`（复用 Esc 第一级取消体再 `pauseByCommand()`）/ `goalResumeByCommand()`（`resume()`，下一空闲批派自动轮）/ `clearGoal()`。详见 [21](#21-目标循环goal) | **刻意无忙碌闸门**（`activate` 只改状态机、不碰在飞回合；`/goal-pause` 仅 RUNNING 才碰回合，其余相位只提示）。`COMMANDS` 里 `/goal` 必须排在 `/goal-pause` 前（同 `/skill`/`/skills` 坑） |
 | `/continue` | 固定提示词 + `backgroundDigestForContinue()` | 忙则 enqueue |
 | `/queue <msg>` | 取 body 后 enqueue/dispatch | 刻意用斜杠命令而非 Alt+Enter（终端区分不了修饰键会静默错路由成插话） |
 | `/help` `/exit` `/quit` | `printHelp()` / `shutdownAndQuit()` | — |
@@ -539,7 +541,9 @@ digest，删除重启新代 daemon 重算）；Enter 恢复、
 resize 重放复活上个会话，`lastShownModel`/`pendingSkill` 一并复位）→ `replayHistory`（头行参数化
 区分「已恢复 / 已分叉（源自 …，原会话保留）」）。`switchContext(String)` 与 `clearContext()`
 同体——6 个切换动作（换 id、清用量/会话权限规则/插话/goal/todo 提醒）唯一实现，`/clear` 是 newId
-特例；UI 接线走 `SubmitHandler` 6 个 default 会话门面（currentSessionId / switchContext /
+特例；`switchContext` 首尾各多一步 goal 接线——开头 `GoalManager.reset()`、末尾 `restoreFrom(target)`
+（目标会话带非终态快照 → `PAUSED(RESTORED)`；`/clear` 的新 id 无快照 → INACTIVE），顺序不可反，
+见 [21](#21-目标循环goal)；UI 接线走 `SubmitHandler` 6 个 default 会话门面（currentSessionId / switchContext /
 sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionRepository.fork`
 复制源会话**已净化**事件并逐条重写事件 `sessionId`（直拷文件会让事件自报的 id 与所在文件对不上），
 源会话不动、空会话拒绝。`--resume <id前缀>` 精确命中优先、其次唯一前缀，零/多命中列候选退出 1，
@@ -1329,6 +1333,54 @@ OSC 0/2 双发是因为不同终端认的不是同一个。`sanitize` 剥掉全�
 
 ---
 
+## 21. 目标循环（`/goal`）
+
+入口 `/goal <条件>` / 裸 `/goal` / `/goal-pause` / `/goal-resume` / `/goal-stop`（`CodeTuiView.COMMANDS`
+四项，分发见 [5](#5-斜杠命令)）。核心类 `agent.goal.GoalManager`（状态机 + 熔断计数 + 快照落盘/恢复）、
+`GoalEvaluationRunner`（评估在独立线程异步起跑，verdict 经 `onVerdict(epoch, v)` 按 epoch / phase /
+dispatchSerial 三门作废迟到回调）、`ChatClientGoalEvaluator`（独立小模型）、`GoalPersistentState`（落盘快照
+record）。设计稿：[2026-09-23 基线](../../docs/superpowers/specs/2026-09-23-code-tui-goal-design.md)、
+[2026-11-28 暂停·恢复·持久化](../../docs/superpowers/specs/2026-11-28-code-tui-goal-pause-resume-design.md)。
+
+- **命令面**：三条连字符命令在 `CodeTuiView.submitInput` 各占一条整行 equals 分支。`/goal-pause` →
+  `goalPauseByCommand()`：复用 Esc 第一级的 `cancelCurrentTurnForUser` 取消体（在飞回合真停、插话回填、
+  排队清空），再 `pauseByCommand()` 记 `PAUSED(COMMAND)`——Esc 对 COMMAND/RESTORED 不升级，放弃须显式
+  `/goal-stop`。`/goal-resume` → `goalResumeByCommand()`：仅 PAUSED，`resume()` 回 RUNNING、四族熔断计数
+  清零、置 `autoTurnPending`，下一空闲批的 goal 槽走 `takeAutoTurn` 派自动轮（目标 / 上轮结论 / 进度账本
+  三段脚手架）。`/goal-stop` 与隐藏别名 `/goal stop`/`clear` 共用 `clearGoal()`。裸 `/goal` →
+  `printGoalPanel` 全走 `pushInfo`：INACTIVE 打用法块、非 INACTIVE 面板末尾按相位列可用操作；
+  `goalNoticeIfTransitioned` 对 RESTORED 不打变迁行（回放头部已有一行，避免双份），且其差分基线由
+  `seedGoalNoticeBaseline()` 在 **View 构造末尾**与 **`switchToSession` 步骤 7 之后**各播种一次——`-c` / `/resume` /
+  `/fork` 落到 View 手上的 goal 是「已经在那里」的相位（`-c` 在 `new View` 之前就 `restoreFrom`），不播种则
+  终态会话首批必打「◎ goal 终态：…」（spec §3.5：终态不打印、面板可查），且上一会话恰为同终态时又不打。
+- **落盘 / 恢复**：`GoalManager.publish` 每次真实状态变化后、listener 通知完，锁外调 `persistIfBound()`——
+  锁内 `captureLocked()` 取 `GoalPersistentState`（JSON，带 `"v":1`），独立的 `persistLock` 把
+  「取快照 → `findById` → 改 metadata → `save`」整体串行（锁序 persistLock → this，防旧覆盖新）；INACTIVE
+  一律不写不删键（堵 `switchContext` 三步非原子窗口里迟到落盘抹掉目标会话快照）；Session 不存在走 debug
+  跳过（全新会话首轮结束前无 Session 是常态，不是错误）；仓库异常只 warn 不抛。键
+  `Session.metadata()["codetui.goal"]`。`restoreFrom(sid)`：无键 → INACTIVE；坏 JSON → warn + INACTIVE；
+  条件空白 / **超 4000 字符** / history·evalTraces 含 null 元素 → warn + 整份拒收（锁外分诊，状态零变更）；
+  非终态 → 一律 `PAUSED(RESTORED)`（不自动续跑，换代让旧在途评估作废）；终态原样。`applyLocked` 锁内对
+  可钳制的越界字段就地钳：`turnsUsed` ≥0、两个 deque 只灌最后 8 条（手改文件不得让 prompt 无界增长）。
+  token 结转 `carriedSpent`，`spentLocked() = carriedSpent + max(0, Δ)`（Δ 钳 ≥0，防换会话归零产生的负增量吃掉结转）。
+  RESTORED 态下 `onUserDispatch` 早返回：发普通消息不算恢复，只认 `/goal-resume`。
+- **换会话接线**：`CodingAgent.switchContext(target)` = `goalManager.reset()`（已 INACTIVE 时 no-op、不推版本）→ 换 id →
+  清用量 / 权限规则 / 插话 / todo → 末尾 `restoreFrom(this.sessionId)`。顺序不可反：reset 在换 id 前，迟到落盘才不会
+  写到目标会话；restoreFrom 在 `usageAccumulator.reset()` 后，预算基线才取在归零之后。`clearContext()` =
+  `switchContext(newId)`：新会话 INACTIVE、旧会话快照原样保留给 `/resume`。`-c` 路径在
+  `CodeTuiApplication`：`assemble` 后 `restoreFrom(sessionId)`，结果交
+  `ConversationState.replayHistory(…, restored)` 打「上次会话有未完成的 goal：…」提示行（无快照有痕迹仍
+  「已失效」；回放正文为空但 RESTORED 提示在场时仍打头行 + 提示行 + 尾行，其余情形空正文照旧不打）。headless `-p`
+  不接 goal 线，不调 restoreFrom。
+- **测试覆盖口径**：`-c` 启动路径的两行接线（`CodeTuiApplication` → `restoreFrom` → `replayHistory`）无直接单测
+  （main 需 provider），由 `CodeTuiViewGoalSlotTest.restoredPausePrintsNoTransitionLine`（RESTORED 不打变迁行）+
+  `restoredTerminalPrintsNoTerminalLineOnFirstBatch`（终态首批不打终态行，先 `restoreFrom` 再构造 View 等价 `-c`）+
+  `HistoryReplayTest`（三参 `replayHistory` 分诊）等价覆盖；`/resume` / `/fork` 共用的 `switchToSession` 由
+  `CodeTuiViewSessionsPanelTest.enterResumeRestoresGoalAndPrintsHint` 与 `CodeTuiViewGoalSlotTest.switchedToTerminalSessionPrintsNoTerminalLine`
+  覆盖。
+
+---
+
 ## 关键环境变量
 
 | 变量 | 读取点 | 默认 / 说明 |
@@ -1352,6 +1404,7 @@ OSC 0/2 双发是因为不同终端认的不是同一个。`sanitize` 剥掉全�
 | `CODETUI_CO_AUTHOR` | `coAuthorGuide` | 未配置则提示词里无署名段 |
 | `CODETUI_VISION` | `VisionModels` | `off` 全局停用视觉 |
 | `DEEPSEEK_VISION_TRANSPORT` | `DeepSeekProvider` | 严格等于 `files` 才走 Files API |
+| `CODETUI_GOAL_*`（`_EVALUATOR_MODEL` / `_MAX_TURNS` / `_STALLED_LIMIT` / `_TOKEN_BUDGET` / `_TURN_GAP_SECONDS` / `_ERROR_RETRY` / `_EVAL_FAIL_LIMIT` / `_PROTOCOL_FAIL_LIMIT` / `_EVAL_TIMEOUT_SECONDS`） | `agent.goal.GoalConfig.from` | 评估器模型与各熔断阈值 / 轮间隔；轮数与预算默认 0 = 无上限 / 关闭；清单与说明以 `bin/config.env.example` 为准（见 [21](#21-目标循环goal)） |
 
 ## 工作目录下的状态文件
 

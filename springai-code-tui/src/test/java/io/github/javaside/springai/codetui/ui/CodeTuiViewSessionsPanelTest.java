@@ -29,6 +29,10 @@ class CodeTuiViewSessionsPanelTest {
     /**
      * 记录型桩：deleteSession 真删文件（confirmDeleteSession 以真实目录重扫复核，
      * 桩只记录不删会让「删除失败（文件仍在）」路径永远走到、列表断言反着写）。
+     *
+     * <p>goal 侧镜像生产 {@code CodingAgent.switchContext}（reset → 换 id → restoreFrom(target)）：
+     * {@code switchToSession} 步骤 7 把 {@link #goal()} 的快照传给 {@code replayHistory}，桩若不接真
+     * {@link GoalManager} 与真仓库，恢复提示行永远打不出来、也永远测不到。
      */
     private static final class SessionsStub implements SubmitHandler {
         String currentId = "20260102T000000-cur999";
@@ -38,16 +42,31 @@ class CodeTuiViewSessionsPanelTest {
         final java.util.List<String> switchedTo = new ArrayList<>();
         final java.util.List<String> deleted = new ArrayList<>();
         final java.util.concurrent.atomic.AtomicInteger killAlls = new java.util.concurrent.atomic.AtomicInteger();
-        final java.util.List<org.springframework.ai.chat.messages.Message> messages =
+        /** 回放内容（默认带一句，供既有「回放把 sessionMessages 的历史渲出来」断言；恢复用例按需替换）。 */
+        java.util.List<org.springframework.ai.chat.messages.Message> messages =
                 List.of(new org.springframework.ai.chat.messages.UserMessage("历史第一句"));
+        final io.github.javaside.springai.codetui.agent.goal.GoalManager gm =
+                new io.github.javaside.springai.codetui.agent.goal.GoalManager(
+                        io.github.javaside.springai.codetui.agent.goal.GoalConfig.from(k -> null), null);
+        final io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo;   // 构造器里按 root 落位
 
-        SessionsStub(Path root) { this.root = root; }
+        SessionsStub(Path root) {
+            this.root = root;
+            this.repo = new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(
+                    root.resolve(".codetui/sessions"));
+        }
 
         @Override public reactor.core.Disposable submit(String text) { return null; }
         @Override public String currentSessionId() { return currentId; }
-        @Override public void switchContext(String t) { switchedTo.add(t); }
+        @Override public void switchContext(String t) {
+            switchedTo.add(t);
+            gm.reset();
+            gm.bindSession(null, repo, () -> t);
+            gm.restoreFrom(t);
+        }
         @Override public boolean sessionExists(String id) { return exists; }
         @Override public java.util.Optional<String> forkSession(String sourceId) { return forkResult; }
+        @Override public io.github.javaside.springai.codetui.agent.goal.GoalManager goal() { return gm; }
         @Override public void deleteSession(String id) {
             deleted.add(id);
             try {
@@ -182,6 +201,44 @@ class CodeTuiViewSessionsPanelTest {
         busyLater.onTurnStarted(1L);   // 打开面板【之后】起回合
         v3.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
         assertTrue(v3.pickingSessionsForTest(), "拒绝时面板保持");
+    }
+
+    /**
+     * /resume 切到带 goal 快照的会话：View 步骤 7 把 {@code goal()} 的恢复快照传给 {@code replayHistory}，
+     * 回放头部打「未完成 goal，/goal-resume 继续」、不再说「已失效」（spec §3.5）。这是 {@code switchToSession}
+     * 传快照的唯一覆盖点——删掉 {@code restoredGoalSnapshot()} 的传参，这里必红。
+     */
+    @Test
+    @DisplayName("/resume 切到带 goal 快照的会话：回放头部打「未完成 goal，/goal-resume 继续」，不再说已失效")
+    void enterResumeRestoresGoalAndPrintsHint(@TempDir Path root) throws IOException {
+        String id = "20260101T000000-aaaaaa";
+        io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo =
+                new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(root.resolve(".codetui/sessions"));
+        // 经仓库造会话（简报备选）：writeSession 写的裸 JSON 缺事件 id/sessionId，仓库 findById 读不出
+        // （loadFromDisk 当损坏文件跳过 → null，实测 NPE 在 cur.createdAt()），而面板列表按文件名扫描、两种写法都认。
+        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState snap =
+                new io.github.javaside.springai.codetui.agent.goal.GoalPersistentState(
+                        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.VERSION, "上次的目标",
+                        io.github.javaside.springai.codetui.agent.goal.GoalPhase.RUNNING, null,
+                        2, 0, 0, 0, 0, "", "", "", java.time.Instant.now(), 0, List.of(), List.of());
+        repo.save(org.springframework.ai.session.Session.builder().id(id).createdAt(java.time.Instant.now()).expiresAt(null)
+                .metadata(java.util.Map.of(io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.METADATA_KEY, snap.toJson())).build());
+        SessionsStub stub = new SessionsStub(root);
+        stub.messages = List.of(
+                new org.springframework.ai.chat.messages.UserMessage(
+                        io.github.javaside.springai.codetui.agent.goal.GoalText.continuePrefix(1, 25) + "\n目标：上次的目标"),
+                new org.springframework.ai.chat.messages.AssistantMessage("做了一半"));
+        ConversationState st = new ConversationState();
+        CodeTuiView v = openPanel(st, stub, root);
+        // 目录里只有这一个会话：面板打开即选中它，直接回车（无需 ↓ 定位）
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(id, stub.switchedTo.get(stub.switchedTo.size() - 1));
+        assertEquals(io.github.javaside.springai.codetui.agent.goal.PauseReason.RESTORED, stub.gm.snapshot().pauseReason(),
+                "View 切换后 goal 已从目标会话恢复");
+        List<String> lines = new ArrayList<>();
+        for (ConversationState.OutputLine ol; (ol = st.pollPending()) != null; ) lines.add(ol.text());
+        assertTrue(lines.stream().anyMatch(l -> l.contains("上次会话有未完成的 goal") && l.contains("/goal-resume")), lines.toString());
+        assertTrue(lines.stream().noneMatch(l -> l.contains("已失效")), lines.toString());
     }
 
     @Test

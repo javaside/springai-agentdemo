@@ -52,8 +52,8 @@ class CodeTuiViewSlashMenuTest {
         String screen = ViewScreen.of(v);
         assertEquals(10, menuRowCount(screen), "菜单必须封顶 10 行:\n" + screen);
         assertTrue(screen.contains("❯ /model"), "选中项（首条）应可见:\n" + screen);
-        assertFalse(screen.contains("/exit"), "第 22 条不应进屏（封顶的意义）:\n" + screen);
-        assertTrue(screen.contains("显示 1-10 / 共 22 条命令"), "应注明显示区间:\n" + screen);
+        assertFalse(screen.contains("/exit"), "第 25 条不应进屏（封顶的意义）:\n" + screen);
+        assertTrue(screen.contains("显示 1-10 / 共 25 条命令"), "应注明显示区间:\n" + screen);
     }
 
     @Test
@@ -66,17 +66,17 @@ class CodeTuiViewSlashMenuTest {
         assertFalse(Pattern.compile("^ +(❯ +)?/model\\b.*", Pattern.MULTILINE)
                         .matcher(screen).find(),
                 "/model 已滑出窗口，不应再画（状态行的 /model 不受影响）:\n" + screen);
-        assertTrue(screen.contains("显示 8-17 / 共 22 条命令"), "区间注记应跟随窗口:\n" + screen);
+        assertTrue(screen.contains("显示 8-17 / 共 25 条命令"), "区间注记应跟随窗口:\n" + screen);
     }
 
     @Test
     @DisplayName("选中项到末尾：窗口钳制在尾部，最后一条可见")
     void selectionAtTail_windowClampedToTail() {
         CodeTuiView v = viewWithSlash(new ConversationState(), "/");
-        for (int i = 0; i < 21; i++) v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));   // sel=21 → /exit（末条）
+        for (int i = 0; i < 24; i++) v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));   // sel=24 → /exit（末条；/goal-* 三条插在 /tasks 之后，总数 22→25）
         String screen = ViewScreen.of(v);
         assertTrue(screen.contains("❯ /exit"), "最后一条选中时必须可见:\n" + screen);
-        assertTrue(screen.contains("显示 13-22 / 共 22 条命令"), "窗口应钳在尾部:\n" + screen);
+        assertTrue(screen.contains("显示 16-25 / 共 25 条命令"), "窗口应钳在尾部:\n" + screen);
     }
 
     @Test

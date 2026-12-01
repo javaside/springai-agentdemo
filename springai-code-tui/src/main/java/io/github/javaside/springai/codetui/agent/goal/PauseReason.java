@@ -20,5 +20,17 @@ public enum PauseReason {
     EVALUATOR,
 
     /** 评估器输出协议解析失败（无 VERDICT 行/非法取值）连续达阈值。 */
-    PROTOCOL
+    PROTOCOL,
+
+    /**
+     * 用户 {@code /goal-pause}：与 {@link #ESC} 同为用户主动、仅来源不同；Esc 在此不升级
+     * （命令面暂停的 goal 只能用 {@code /goal-stop} 放弃，spec §3.3）。
+     */
+    COMMAND,
+
+    /**
+     * 跨会话恢复落下的暂停态（spec §3.5「不自动续跑」）：仅 {@code restoreFrom} 设置；
+     * 发普通消息不恢复——只认 {@code /goal-resume}（spec §3.4）。
+     */
+    RESTORED
 }

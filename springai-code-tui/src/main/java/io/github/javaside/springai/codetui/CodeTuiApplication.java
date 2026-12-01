@@ -20,6 +20,7 @@ import io.github.javaside.springai.codetui.agent.goal.GoalConfig;
 import io.github.javaside.springai.codetui.agent.goal.GoalEvaluationRunner;
 import io.github.javaside.springai.codetui.agent.goal.GoalEvaluator;
 import io.github.javaside.springai.codetui.agent.goal.GoalManager;
+import io.github.javaside.springai.codetui.agent.goal.GoalStateSnapshot;
 import io.github.javaside.springai.codetui.agent.mcp.McpRegistry;
 import io.github.javaside.springai.codetui.agent.permission.DangerousPaths;
 import io.github.javaside.springai.codetui.agent.permission.PermissionConfig;
@@ -130,7 +131,12 @@ public class CodeTuiApplication {
             // 会话事实（wantContinue/latestPresent）取自装配产物 Assembled——headless 共用装配后，
             // 这两组事实的单一真相在 Assembled 而非 main 的局部变量。
             if (resumed) {
-                state.replayHistory(a.runtime().sessionService().getMessages(sessionId));
+                // 跨会话恢复 goal（spec §5.4 第 6 步）：目标会话 metadata 带非终态快照 → PAUSED(RESTORED)，终态原样；
+                // 无快照 / 坏快照 → restoreFrom 返 false、goal 留 INACTIVE。restoreFrom 不抛（坏输入与仓库异常都只记日志），
+                // 但 goal 可能未装配（a.agent().goal() 为 null）须判空。恢复结果交给 replayHistory 打 §3.5 提示行。
+                GoalManager gm = a.agent().goal();
+                GoalStateSnapshot restored = (gm != null && gm.restoreFrom(sessionId)) ? gm.snapshot() : null;
+                state.replayHistory(a.runtime().sessionService().getMessages(sessionId), "已恢复上次会话", restored);
             } else if (a.wantContinue()) {
                 state.pushInfo("（没有可恢复的会话，已开始新会话。）");
             } else if (a.latestPresent()) {

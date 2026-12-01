@@ -3,6 +3,7 @@
 - 日期：2026-09-23
 - 状态：已批准·已实现（计划：docs/superpowers/plans/2026-09-29-code-tui-goal.md）
 - 变更：2026-09-29 起轮数与 token 预算**默认均无上限**（0=关/∞），对齐 Claude Code/Codex「不设默认闸门」口径；机制不变，仅默认值（见 §7/§9）
+- 口径变更：2026-11-28 起持久化与 pause/resume 由 [2026-11-28-code-tui-goal-pause-resume-design.md](2026-11-28-code-tui-goal-pause-resume-design.md) 取代（§1 持久化行、§2「不做 pause/resume」）
 - 参考：Claude Code `/goal`（v2.1.139+）、OpenAI Codex `/goal`（v0.128+）
 - 前置评审：三路 subagent 审核（架构代码验证 / 产品对标 / 熔断矩阵与测试），修订已并入本文
 

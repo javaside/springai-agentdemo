@@ -18,11 +18,14 @@ import io.github.javaside.springai.codetui.agent.seam.SubmitHandler;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.session.Session;
 import reactor.core.Disposable;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -71,6 +74,12 @@ class CodeTuiViewGoalSlotTest {
         final GatedEvaluator evaluator = new GatedEvaluator();
         final List<String> submitted = new ArrayList<>();
         final List<BackgroundResult> backgrounds = new ArrayList<>();
+        /** 当前会话 id（supplier 现取，镜像生产的 {@code () -> sessionId}）；换会话由 {@link #switchContext} 推进。 */
+        String currentId = "s1";
+        /** 可空：接了真仓库才走「换会话 → 恢复目标会话快照」（镜像 CodingAgent.switchContext 末尾的 restoreFrom）。 */
+        io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo;
+        /** {@link #forkSession} 的返回值；默认空 = 「当前会话为空，无需分叉」。 */
+        java.util.Optional<String> forkTarget = java.util.Optional.empty();
 
         GoalHandler() { this("0", null); }   // 默认 gap=0（背靠背）、stalledLimit 默认 3
 
@@ -93,6 +102,23 @@ class CodeTuiViewGoalSlotTest {
         @Override public boolean markBackgroundConsumed(String taskId) {
             return backgrounds.removeIf(r -> r.taskId().equals(taskId));
         }
+
+        /** 接真仓库：落盘/恢复都走文件，sessionId supplier 与生产一样现取（换会话后落在目标会话上）。 */
+        void bindRepo(io.github.javaside.springai.codetui.agent.session.FileSessionRepository r) {
+            repo = r;
+            gm.bindSession(null, r, () -> currentId);
+        }
+
+        @Override public String currentSessionId() { return currentId; }
+
+        /** 镜像 CodingAgent.switchContext 的 goal 三步（spec §5.4）：reset → 换 id → restoreFrom(目标)。 */
+        @Override public void switchContext(String targetSessionId) {
+            gm.reset();
+            currentId = targetSessionId;
+            if (repo != null) gm.restoreFrom(targetSessionId);
+        }
+
+        @Override public java.util.Optional<String> forkSession(String sourceId) { return forkTarget; }
 
         /** 手动放行评估：verdict 经真 Runner 的 executor 线程进 GoalManager 回调。 */
         void release(GoalVerdict v) { evaluator.gate.complete(v); }
@@ -416,5 +442,168 @@ class CodeTuiViewGoalSlotTest {
         await(() -> h.evaluator.calls > callsAfterResume,
                 "暂停恢复后的轮次要重新评估（起评在 runner 线程，轮询等它记上账）");
         assertEquals(GoalPhase.RUNNING, h.gm.phase(), "评估重开不改相位");
+    }
+
+    // ── /goal-pause · /goal-resume 命令（暂停·恢复 spec §3.3 / §3.4 / §3.5） ──────────
+
+    @Test
+    void resumeViaCommandDispatchesExactlyOnce(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        ConversationState s = new ConversationState();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        v.setInputForTest("/goal 目标"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        v.tickForTest();                                        // 首轮自动轮
+        assertEquals(1, h.submitted.size());
+        v.tickForTest();                                        // 评估在飞（GatedEvaluator 阻塞在 gate）
+        v.setInputForTest("/goal-pause"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.PAUSED, h.gm.phase());
+        v.setInputForTest("/goal-resume"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.RUNNING, h.gm.phase());
+        v.tickForTest();
+        assertEquals(2, h.submitted.size(), "resume 后恰派一个自动轮");
+        v.tickForTest();
+        assertEquals(2, h.submitted.size(), "不得重复派发");
+    }
+
+    @Test
+    void resumeWhileBusyWaitsForIdleThenDispatchesOnce(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        ConversationState s = new ConversationState();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("g");
+        s.onTurnStarted(1);                                     // 在飞回合
+        v.setInputForTest("/goal-pause"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertTrue(s.isIdle(), "pause 取消在飞回合");
+        s.onTurnStarted(1);                                     // 模拟取消尚未收尾（后台仍忙）
+        v.setInputForTest("/goal-resume"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.RUNNING, h.gm.phase());
+        assertTrue(h.gm.hasAutoTurnPending());
+        v.tickForTest();                                        // busy：goal 槽不跑（UI 线程空闲批红线）
+        assertEquals(0, h.submitted.size(), "忙碌时不得派发");
+        s.onTurnComplete(1);                                    // 取消收尾完成 → IDLE
+        v.tickForTest();
+        assertEquals(1, h.submitted.size(), "空闲批派发恰一次");
+        v.tickForTest();
+        assertEquals(1, h.submitted.size(), "不得重复派发");
+    }
+
+    @Test
+    void restoredPausePrintsNoTransitionLine(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        ConversationState s = new ConversationState();
+        // 读 RecordingSink 而非 s.pollPending()：tickForTest 跑的是一整批，批内 pending→输出队列→sink 一口吞完，
+        // 批后再排 pending 恒为空（实测：简报原写法两段断言都读不到任何行，永真/永假）。本文件一行式总结用例同法。
+        RecordingSink sink = new RecordingSink();
+        CodeTuiView v = new CodeTuiView(s, h, root, sink);
+        io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo =
+                new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(root);
+        repo.saveIfAbsent(Session.builder().id("s1").createdAt(Instant.now()).expiresAt(null).build());
+        h.gm.bindSession(null, repo, () -> "s1");
+        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState snap =
+                new io.github.javaside.springai.codetui.agent.goal.GoalPersistentState(
+                        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.VERSION, "上次的目标",
+                        GoalPhase.RUNNING, null, 2, 0, 0, 0, 0, "", "", "", Instant.now(), 0, List.of(), List.of());
+        Session cur = repo.findById("s1");
+        repo.save(Session.builder().id("s1").createdAt(cur.createdAt()).expiresAt(null)
+                .metadata(Map.of(io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.METADATA_KEY, snap.toJson())).build());
+        assertTrue(h.gm.restoreFrom("s1"));                     // 等价 -c 恢复
+        assertEquals(GoalPhase.PAUSED, h.gm.phase(), "前置：恢复出 PAUSED");
+        assertEquals(io.github.javaside.springai.codetui.agent.goal.PauseReason.RESTORED, h.gm.snapshot().pauseReason());
+        v.tickForTest();
+        assertTrue(sink.lines.stream().noneMatch(l -> l.contains("◎ goal 已暂停")),
+                "RESTORED 不走变迁总结行（提示行归 replayHistory），实际：" + sink.lines);
+        // 对照：命令暂停照常打总结行
+        h.gm.resume(); h.gm.pauseByCommand();
+        v.tickForTest();
+        assertTrue(sink.lines.stream().anyMatch(l -> l.contains("◎ goal 已暂停（COMMAND）")), "对照：COMMAND 暂停应有总结行：" + sink.lines);
+    }
+
+    /** 终态快照写进会话 metadata（终审 #1 装置：目标会话的 goal 上次已 SATISFIED）。 */
+    private static void writeTerminalSnapshot(io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo,
+                                              String sid, GoalPhase terminal) {
+        repo.saveIfAbsent(Session.builder().id(sid).createdAt(Instant.now()).expiresAt(null).build());
+        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState snap =
+                new io.github.javaside.springai.codetui.agent.goal.GoalPersistentState(
+                        io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.VERSION, "上次的目标",
+                        terminal, null, 3, 0, 0, 0, 0, "✓ 全部", "", "全部测试通过", Instant.now(), 0, List.of(), List.of());
+        Session cur = repo.findById(sid);
+        repo.save(Session.builder().id(sid).createdAt(cur.createdAt()).expiresAt(null)
+                .metadata(Map.of(io.github.javaside.springai.codetui.agent.goal.GoalPersistentState.METADATA_KEY, snap.toJson())).build());
+    }
+
+    /**
+     * 终审 Important #1（{@code -c} 路径）：恢复出<b>终态</b>快照后首批不得打「◎ goal 终态：SATISFIED — …」——
+     * spec §3.5「终态：不打印（面板可查）」。修前 {@code lastGoalPhase} 初值 null、View 构造不播种基线，首批差分必为真：
+     * 打终态行；而上一会话恰好也是同终态时又不打——同一快照两种结果。生产 {@code -c} 的顺序是
+     * {@code restoreFrom → replayHistory → new View}（{@code CodeTuiApplication}），故装置必须<b>先恢复再构造 View</b>
+     * （本文件其余用例都是先构造再 activate，构造时 INACTIVE 什么都测不到）。
+     *
+     * <p>阳性对照：随后 {@code activate → onVerdict(SATISFIED)} 在本会话里走一次<b>真实</b>转移进终态，终态行照打——
+     * 播种基线只能吞掉「恢复出来的」那一拍，不能把差分本身弄哑。
+     */
+    @Test
+    void restoredTerminalPrintsNoTerminalLineOnFirstBatch(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo =
+                new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(root);
+        writeTerminalSnapshot(repo, "s1", GoalPhase.SATISFIED);
+        h.bindRepo(repo);
+        assertTrue(h.gm.restoreFrom("s1"), "前置：等价 -c 恢复");
+        assertEquals(GoalPhase.SATISFIED, h.gm.phase(), "前置：终态原样恢复");
+
+        RecordingSink sink = new RecordingSink();
+        ConversationState s = new ConversationState();
+        CodeTuiView v = new CodeTuiView(s, h, root, sink);   // -c：恢复在前、View 构造在后
+
+        v.tickForTest();                                       // 首批（生产：onStart 的初始 ALL 同步批）
+
+        assertTrue(sink.lines.stream().noneMatch(l -> l.contains("◎ goal 终态")),
+                "恢复出的终态不是本会话里发生的变迁：首批不得打终态行（面板可查），实际：" + sink.lines);
+
+        h.gm.activate("新目标");
+        v.tickForTest();                                       // 自动轮 1
+        assertEquals(1, h.submitted.size(), "前置：新 goal 的首轮已派发");
+        v.tickForTest();                                       // 评估在飞（gate 未放行）
+        await(() -> h.evaluator.lastInput != null);
+        h.release(new GoalVerdict(GoalVerdict.Outcome.SATISFIED, "真的完成了", false, null, ""));
+        await(() -> !h.gm.evaluationInFlight());
+        v.tickForTest();
+
+        assertEquals(1, countLinesContaining(sink.lines, "◎ goal 终态：SATISFIED"),
+                "对照：本会话真实转移进终态须打恰一行总结，实际：" + sink.lines);
+    }
+
+    /**
+     * 终审 Important #1（{@code /resume} / {@code /fork} 路径，共用 {@code switchToSession}）：切到一个 goal 已结束的
+     * 会话后首批同样不得打终态行。这里走 {@code /fork} 命令（目标会话由桩指定，免依赖面板目录扫描），
+     * 桩的 {@code switchContext} 镜像生产 {@code reset → 换 id → restoreFrom}。本会话此前的基线是 INACTIVE
+     * （构造时无 goal），与目标会话的 SATISFIED 不同——不播种则差分为真、必打。
+     * 阳性对照：切过去之后 {@code activate → clear} 走一次真实转移进 CLEARED，终态行照打。
+     */
+    @Test
+    void switchedToTerminalSessionPrintsNoTerminalLine(@TempDir Path root) {
+        GoalHandler h = new GoalHandler();
+        io.github.javaside.springai.codetui.agent.session.FileSessionRepository repo =
+                new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(root);
+        writeTerminalSnapshot(repo, "s2", GoalPhase.SATISFIED);
+        h.bindRepo(repo);
+        h.forkTarget = java.util.Optional.of("s2");
+        RecordingSink sink = new RecordingSink();
+        ConversationState s = new ConversationState();
+        CodeTuiView v = new CodeTuiView(s, h, root, sink);    // 此刻 s1 上无 goal：基线 INACTIVE
+
+        v.setInputForTest("/fork"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals("s2", h.currentId, "前置：已切到目标会话");
+        assertEquals(GoalPhase.SATISFIED, h.gm.phase(), "前置：switchContext 末尾 restoreFrom 出终态");
+
+        v.tickForTest();                                       // 切换后的首批
+
+        assertTrue(sink.lines.stream().noneMatch(l -> l.contains("◎ goal 终态")),
+                "切到 goal 已结束的会话：首批不得打终态行，实际：" + sink.lines);
+
+        h.gm.activate("新目标"); h.gm.clear("test");           // 本会话里的真实转移：RUNNING → CLEARED
+        v.tickForTest();
+        assertEquals(1, countLinesContaining(sink.lines, "◎ goal 终态：CLEARED"),
+                "对照：切换后的真实终态转移须打恰一行总结，实际：" + sink.lines);
     }
 }

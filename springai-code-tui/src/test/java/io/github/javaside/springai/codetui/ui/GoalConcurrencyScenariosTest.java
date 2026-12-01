@@ -61,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>门可<b>异常放行</b>（evaluator 连抛 / 协议失败风暴——原始异常剥 ExecutionException 直捅
  *       Runner，同生产 {@code ChatClientGoalEvaluator} 的异常形态）；</li>
  *   <li>SubmitHandler 桩带记录型 {@link SessionService}（评估结论落库形状断言），
- *       {@code clearContext} 镜像 {@code CodingAgent}（clear goal + 换 sessionId）、
+ *       {@code clearContext} 镜像 {@code CodingAgent}（reset goal + 换 sessionId）、
  *       {@code submit} 记录调用线程与模拟耗量（自动轮全落 UI 线程 / 预算不涨断言）；</li>
  *   <li>全部等待有界（5s 超时 fail），断言全部真断言。</li>
  * </ul>
@@ -138,7 +138,11 @@ class GoalConcurrencyScenariosTest {
             }
             @Override public void appendEvent(SessionEvent e) { events.add(e); }
             @Override public Session save(Session s) { throw new UnsupportedOperationException(); }
-            @Override public Session findById(String id) { throw new UnsupportedOperationException(); }
+            // findById 必须返 null、不能抛：Task 2 起 GoalManager.publish 每次真实状态变化都走 persistIfBound →
+            // 本方法；桩里没有 Session 记录，null 让它按「session 尚未创建」走 debug 跳过（生产里全新会话
+            // 的 activate/takeAutoTurn 同样如此），抛则每次 activate/pause 都打一行「goal 快照落盘失败」WARN——
+            // 非预期日志不许裸静音，正确做法是不制造它。save 仍抛：findById 返 null 后 persistIfBound 到不了 save。
+            @Override public Session findById(String id) { return null; }
             // 官方 2.1.0 新抽象方法：本桩不走这些路径，给最小实现
             @Override public boolean saveIfAbsent(Session s) { return false; }
             @Override public List<Session> findByMetadata(String name, String value) { return List.of(); }
@@ -227,9 +231,13 @@ class GoalConcurrencyScenariosTest {
             return () -> { };
         }
 
-        /** 镜像 CodingAgent.clearContext 的 goal 侧效果：clear + 换会话 id（场景⑨走真 /clear 命令路径）。 */
+        /**
+         * 镜像 CodingAgent.switchContext 的 goal 侧效果：reset（回 INACTIVE、不落盘——旧会话快照留给 /resume）+ 换会话 id
+         * （场景⑨走真 /clear 命令路径）。生产代码末尾还会 restoreFrom(新 id)：/clear 的新 id 没有会话文件，桩里不接仓库、
+         * 返 false 即是生产行为的等价物，不必镜像。
+         */
         @Override public void clearContext() {
-            gm.clear("clear-context");
+            gm.reset();
             this.sessionId = "s-new";
         }
 
@@ -402,7 +410,7 @@ class GoalConcurrencyScenariosTest {
     // ── 场景⑨：慢评估中 /clear——全量清理，transcript 不复活 ────────────
 
     @Test
-    @DisplayName("场景⑨ 慢评估中 /clear：CLEARED+队列清空+总结一行；挂起 verdict 到账后 transcript 无新增 goal 事件")
+    @DisplayName("场景⑨ 慢评估中 /clear：INACTIVE+队列清空、无终态行；挂起 verdict 到账后 transcript 无新增 goal 事件")
     void slowEvalClearFullCleanup(@TempDir Path root) {
         Rig rig = rig(new GoalHandler(Map.of(GoalConfig.TURN_GAP_ENV, "0")), root);
         GoalManager gm = rig.h().gm;
@@ -414,18 +422,18 @@ class GoalConcurrencyScenariosTest {
 
         type(rig.v(), "/clear");                  // 真命令路径：killAllBackgroundTasks→clearContext→面板复位
 
-        assertEquals(GoalPhase.CLEARED, gm.phase(), "/clear 换新会话必须连带清掉活动 goal");
+        assertEquals(GoalPhase.INACTIVE, gm.phase(), "/clear 换新会话：goal 回 INACTIVE");
         assertEquals(0, rig.s().queuedCount(), "排队消息随新会话丢弃");
         assertFalse(gm.hasAutoTurnPending());
 
-        // 挂起 verdict 到账：终态单调 → 完全 no-op——不落库、不复活、不改判。
+        // 挂起 verdict 到账：INACTIVE + reset 换代 → 完全 no-op——不落库、不复活、不改判。
         // await 等「门被评估线程消费」（gates 在挂起时为空、enqueue 后非空、取走后复空）——
         // 不能等 inFlight/终态：/clear 时两者已满足，等不到 verdict 真正走完回调链。
         rig.h().evaluator.enqueue(satisfied("清空后才回来"));
         await(() -> rig.h().evaluator.gates.isEmpty(), "迟到 verdict 应被评估线程消费（回调链走完）");
-        assertEquals(GoalPhase.CLEARED, gm.phase(), "终态单调：迟到 SATISFIED 完全 no-op");
+        assertEquals(GoalPhase.INACTIVE, gm.phase(), "迟到 SATISFIED 完全 no-op");
         assertEquals(eventsBefore, rig.h().sessions.events.size(),
-                "transcript 不复活：CLEARED 后不得再落任何 goal 事件（含评估结论标记）");
+                "transcript 不复活：/clear 后不得再落任何 goal 事件（含评估结论标记）");
         for (int i = 0; i < 3; i++) {             // drain 任意批也不复活
             rig.v().tickForTest();
             rig.v().runPendingUiUpdatesForTest();
@@ -433,10 +441,21 @@ class GoalConcurrencyScenariosTest {
         assertEquals(eventsBefore, rig.h().sessions.events.size(), "drain 后仍无新增");
         assertEquals(1, rig.h().submitted.size(), "无新轮");
         assertEquals(1, rig.h().evaluator.calls.get(), "无新评估");
-        assertEquals(1, countLinesContaining(rig.sink().lines, "◎ goal 终态"),
-                "goal 总结恰一行（CLEARED 那次），实际：" + rig.sink().lines);
-        assertFalse(rig.sink().lines.stream().anyMatch(l -> l.contains("SATISFIED")),
-                "迟到的 SATISFIED 不得出现在任何提示行，实际：" + rig.sink().lines);
+        List<String> sinkAfterClear = List.copyOf(rig.sink().lines);   // 阳性对照段之前的快照：下面的 ==0 只对它断
+        assertEquals(0, countLinesContaining(sinkAfterClear, "◎ goal 终态"), "/clear 是静默清理，不铺终态行");
+        assertFalse(sinkAfterClear.stream().anyMatch(l -> l.contains("SATISFIED")),
+                "迟到的 SATISFIED 不得出现在任何提示行，实际：" + sinkAfterClear);
+
+        // 阳性对照：上面的「==0」只有在 sink 通道对 goal 提示行<b>活着</b>时才有鉴别力。本 rig 里 activate 直调
+        // Manager（不经 /goal 命令、不打「已设定」行）、自动轮 dispatch 也不回显，/clear 的 INACTIVE 同样不打行——
+        // 实测 /clear 后 sink 里一条 goal 行都没有，空 sink 下「终态行计数 0」恒真。故在同一 rig 上制造一次
+        // 真实转移（RUNNING → PAUSED(ESC)），断 goalNoticeIfTransitioned 的行确实落到 sink：通道活着，上面的 0 才可信。
+        gm.activate("阳性对照：验证 goal 提示行能落到 sink");
+        gm.pauseByEsc();
+        rig.v().runPendingUiUpdatesForTest();
+        rig.v().tickForTest();
+        assertTrue(countLinesContaining(rig.sink().lines, "◎ goal 已暂停（ESC）") >= 1,
+                "阳性对照：goal 提示行须经同一条 sink 通道可见（否则上面的「终态行 == 0」是空 sink 恒真），实际：" + rig.sink().lines);
     }
 
     // ── 场景⑩：慢评估中替换新条件——旧 verdict 不作用新 goal ────────────
