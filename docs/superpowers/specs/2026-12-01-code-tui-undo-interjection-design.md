@@ -1,7 +1,7 @@
 # code-tui 撤回插话 / 排队消息（Ctrl+Z）设计
 
 - 日期：2026-12-01
-- 状态：已批准（2026-12-01）· 计划：docs/superpowers/plans/2026-12-01-code-tui-undo-interjection.md
+- 状态：已批准·已实现（计划：docs/superpowers/plans/2026-12-01-code-tui-undo-interjection.md）
 - 基线：[interjection.md](../../../springai-code-tui/docs/guide/interjection.md)「怎么用」表三行；`Interjections` 类注释「变化通知纪律」
 - 参考：Claude Code 无此功能（只有 Esc）；本设计是本项目自有增强
 
