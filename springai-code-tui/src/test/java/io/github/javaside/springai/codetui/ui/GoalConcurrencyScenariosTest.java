@@ -138,7 +138,11 @@ class GoalConcurrencyScenariosTest {
             }
             @Override public void appendEvent(SessionEvent e) { events.add(e); }
             @Override public Session save(Session s) { throw new UnsupportedOperationException(); }
-            @Override public Session findById(String id) { throw new UnsupportedOperationException(); }
+            // findById 必须返 null、不能抛：Task 2 起 GoalManager.publish 每次真实状态变化都走 persistIfBound →
+            // 本方法；桩里没有 Session 记录，null 让它按「session 尚未创建」走 debug 跳过（生产里全新会话
+            // 的 activate/takeAutoTurn 同样如此），抛则每次 activate/pause 都打一行「goal 快照落盘失败」WARN——
+            // 非预期日志不许裸静音，正确做法是不制造它。save 仍抛：findById 返 null 后 persistIfBound 到不了 save。
+            @Override public Session findById(String id) { return null; }
             // 官方 2.1.0 新抽象方法：本桩不走这些路径，给最小实现
             @Override public boolean saveIfAbsent(Session s) { return false; }
             @Override public List<Session> findByMetadata(String name, String value) { return List.of(); }
