@@ -1,7 +1,7 @@
 # code-tui /goal 暂停 · 恢复 · 跨会话持久化 设计
 
 - 日期：2026-11-28
-- 状态：已批准（2026-11-28）· 计划：docs/superpowers/plans/2026-11-28-code-tui-goal-pause-resume.md
+- 状态：已批准·已实现（计划：docs/superpowers/plans/2026-11-28-code-tui-goal-pause-resume.md）
 - 基线：[2026-09-23-code-tui-goal-design.md](2026-09-23-code-tui-goal-design.md)（下称「原 spec」）。本文**推翻**原 spec 两处决策：§1「持久化：会话内存态，退出即失，不落盘」与 §2「不做 pause/resume 显式命令」；其余（状态机、熔断矩阵、评估器、权限）沿用，冲突以本文为准。
 - 参考：原 spec §3.3（Esc 两级）、§5.1（状态机）、§7（熔断矩阵）
 
@@ -182,7 +182,7 @@ INACTIVE
 1. `findById(sid)` → metadata 取键 → 无 → 保持 INACTIVE。
 2. JSON 解析失败 → `log.warn` + INACTIVE。
 3. 锁内恢复字段；phase 非终态 → `PAUSED(RESTORED)`、pauseReason = RESTORED、pending / deadline / evalInFlight 清零、epoch 换代（旧在途评估回调按 epoch 丢弃）；终态原样。
-4. **token 结转**：`TokenUsageAccumulator` 是进程内 `LongAdder`（重启归零），新增 `carriedSpent` = 快照 tokenSpent；`budgetExceededLocked` 与 `snapshot()` 的 spent 一律 `carriedSpent + Δ`，基线取恢复时刻的 accumulator 快照。
+4. **token 结转**：`TokenUsageAccumulator` 是进程内 `LongAdder`（重启归零），新增 `carriedSpent` = 快照 tokenSpent；`budgetExceededLocked` 与 `snapshot()` 的 spent 一律 `carriedSpent + Δ`，基线取恢复时刻的 accumulator 快照。`spentLocked()` 实现为 `carriedSpent + max(0, Δ)`（Δ 钳 ≥0，防换会话时 accumulator 归零产生的负增量吃掉结转值）。
 5. 锁外 publish → persist（把 RESTORED 写回文件，幂等）。
 6. 调用点：
    - `-c`：`CodeTuiApplication` 在 `assemble` 之后、`replayHistory` 之前调 `restoreFrom(sessionId)`；`replayHistory` 据结果打印 §3.5 提示行。

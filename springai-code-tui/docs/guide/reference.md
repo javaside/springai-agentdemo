@@ -65,13 +65,17 @@
 | `/diff` | **不经模型**即时查看工作树改动（只读，忙时可看）：后台线程跑 `git diff HEAD`（staged 与 unstaged 合一）逐字打进滚动区——`+` 行绿、`-` 行红、其余默认色；未跟踪文件只列名字 + 字节数；工作树干净时一行提示。**Esc 不取消**（git 亚秒级，不值得做进程取消）；生成期间连按只提示「正在生成 diff…」不重复执行；`/clear` 或切换会话后没打完的部分直接作废（不串进新画面） |
 | `/fork` | 分叉当前会话：历史复制到新会话并切换过去接着聊，原会话原样保留（可随时 `/resume` 回去）；当前会话为空时提示不分叉 |
 | `/tasks` | 打开后台任务面板：↑↓ 选择、Enter 展开结果、`k` 终止运行中的任务（先确认）、Esc 关闭（任何时候可开，不要求空闲） |
-| `/goal <条件>` | 设定目标循环：agent 跨轮自主推进，每轮结束由独立小模型评估是否达成，未达成则带着结论继续；配轮数 / 无进展 / token 预算三重熔断（均为暂停语义，发消息恢复）。评估器与各阈值由 `CODETUI_GOAL_*` 环境变量配置（清单见 `bin/config.env.example`） |
-| `/goal` | 打开目标状态面板：条件、状态（RUNNING/PAUSED(原因)/终态）、轮次 N/M、token 用量、stalled 连击、最近 8 条评估轨迹与运行时长；终态后报告保留至下一个 `/goal` 命令 |
-| `/goal stop`（别名 `clear`） | 清除当前目标并回显被清条件；goal 只活在进程内存态，`-c` 恢复会话时旧目标已失效（有提示行） |
+| `/goal <条件>` | 设定目标循环：agent 跨轮自主推进，每轮结束由独立小模型评估是否达成，未达成则带着结论继续；配轮数 / 无进展 / token 预算三重熔断（均为暂停语义，`/goal-resume` 或发消息恢复）。评估器与各阈值由 `CODETUI_GOAL_*` 环境变量配置（清单见 `bin/config.env.example`） |
+| `/goal` | 目标状态面板：条件、状态（RUNNING/PAUSED(原因)/终态）、轮次 N/M、token 用量、stalled 连击、最近 8 条评估轨迹与运行时长，末行列当前可用操作；未设定时打用法清单；终态后报告保留至下一个 `/goal` 命令 |
+| `/goal-pause` | 真暂停：取消在飞回合，goal → `PAUSED(COMMAND)`；等同 Esc 一次（Esc 对此暂停态不再升级为取消，放弃用 `/goal-stop`） |
+| `/goal-resume` | 从暂停处恢复：回 RUNNING 并立刻派发一个带目标/上轮结论/进度账本的自动轮；熔断暂停同样可恢复（计数清零） |
+| `/goal-stop`（别名 `/goal stop`、`/goal clear`） | 停止并清除目标，回显被清条件 |
 | `/continue` | 续跑上次未完成的计划；同时把**正在跑**、以及**已完成待取回**的后台任务告诉模型，免得同一批活跑两遍（见 [background-agent.md](background-agent.md)） |
 | `/queue <消息>` | 把消息排到**下一回合**再发，而不是插进当前回合（回合进行中直接 Enter 是「插话」，见 [interjection.md](interjection.md)）。空闲时等价于直接发送 |
 | `/help` | 显示可用命令与快捷键 |
 | `/exit` | 退出程序 |
+
+**跨会话**——goal 快照落在会话文件（`Session.metadata["codetui.goal"]`，JSON），`-c` / `/resume` / `/fork` 恢复出未完成的 goal 时一律为 `PAUSED(RESTORED)`，回放头部提示一行，`/goal-resume` 接着跑、`/goal-stop` 放弃；此态下发普通消息**不**算恢复。首轮结束前进程被杀的 goal 无快照，仍提示「已失效」。
 
 
 ## 启动参数
