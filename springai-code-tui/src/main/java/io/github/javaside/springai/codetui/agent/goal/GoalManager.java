@@ -33,11 +33,18 @@ import java.util.regex.Pattern;
  *       并置首轮自动轮 pending；空白或超 4000 字符抛 {@link IllegalArgumentException}（View 预判转
  *       notice，不静默截断用户意图）；</li>
  *   <li>{@link #pauseByEsc}：RUNNING→PAUSED(ESC)（第一级，清 pending/gapDeadline）；
- *       PAUSED(ESC)→CANCELLED（第二级）；PAUSED 非 ESC 不升级（spec §3.3）；</li>
+ *       PAUSED(ESC)→CANCELLED（第二级）；PAUSED 非 ESC（含 COMMAND/RESTORED/熔断）不升级（spec §3.3）；</li>
+ *   <li>{@link #pauseByCommand}：RUNNING→PAUSED(COMMAND)（清 pending/gapDeadline）；其余相态 no-op；</li>
  *   <li>{@link #pause}/{@link #terminate}（包内）：RUNNING→PAUSED(原因) / 活动态→终态
  *       （均清 pending/gapDeadline）；</li>
- *   <li>{@link #onUserDispatch}：PAUSED 任意原因→RUNNING 并重置熔断计数；<b>不置 pending</b>——
- *       用户轮结束后先评估该轮（评估输入含插话原文），verdict 再决定下一自动轮（spec §5.2）；</li>
+ *   <li>{@link #resume}：PAUSED(任一原因，含 RESTORED)→RUNNING，四族熔断计数清零并置下一自动轮 pending
+ *       （无倒计时，决策点复检照旧）；其余相态 no-op（spec §3.4）；</li>
+ *   <li>{@link #reset}：任意态→INACTIVE，换代（旧代回调作废），清 pending/deadline/evalInFlight/
+ *       pauseReason/condition；<b>不落盘</b>——供 {@code switchContext} 换会话前调用，旧会话快照原样保留
+ *       （spec §3.5）；</li>
+ *   <li>{@link #onUserDispatch}：PAUSED 非 RESTORED→RUNNING 并重置熔断计数；<b>不置 pending</b>——
+ *       用户轮结束后先评估该轮（评估输入含插话原文），verdict 再决定下一自动轮（spec §5.2）；
+ *       PAUSED(RESTORED) 例外：只推进 dispatchSerial、不回 RUNNING、不清计数（spec §3.4）；</li>
  *   <li><b>终态单调</b>：{@link #onVerdict} / {@link #onTurnError} 等一切迟到事件在
  *       {@code phase().isTerminal()} 时 no-op；{@link #clear} 是用户命令、可从任意非 INACTIVE
  *       相态转 CLEARED。</li>
@@ -260,6 +267,64 @@ public final class GoalManager implements UiChangeSource {
         publish(version);
     }
 
+    /**
+     * {@code /goal-pause}：RUNNING→PAUSED(COMMAND)，取消待发轮与倒计时；其余相态（INACTIVE/终态/
+     * 已 PAUSED）no-op 不推版本。与 {@link #pauseByEsc} 第一级同机制，仅原因记 COMMAND——故 Esc
+     * 在此不升级，放弃须显式 {@code /goal-stop}（spec §3.3）。
+     */
+    public void pauseByCommand() {
+        long version;
+        synchronized (this) {
+            if (phase != GoalPhase.RUNNING) return;
+            pauseLocked(PauseReason.COMMAND);
+            version = changed();
+        }
+        publish(version);
+    }
+
+    /**
+     * {@code /goal-resume}：PAUSED(任一原因，含跨会话恢复的 RESTORED)→RUNNING，四族熔断计数清零
+     * （用户按了恢复就是介入，与发消息同待遇）。<b>置 pending 而非直接 dispatch</b>：派发只在 UI 线程
+     * 空闲批（红线不变），与 {@link #activate} 首轮同机制——{@link #takeAutoTurn} 的预算/轮数决策点
+     * 复检天然复用（恢复时轮数已满 → MAX_TURNS，spec §3.4）。无倒计时：下一空闲批即发。
+     * 其余相态（INACTIVE/RUNNING/终态）no-op 不推版本。
+     */
+    public void resume() {
+        long version;
+        synchronized (this) {
+            if (phase != GoalPhase.PAUSED) return;
+            phase = GoalPhase.RUNNING;
+            pauseReason = null;
+            stalledStreak = errorStreak = evalFailures = protocolFailures = 0;
+            autoTurnPending = true;
+            gapDeadlineEpochMs = null;
+            version = changed();
+        }
+        publish(version);
+    }
+
+    /**
+     * 换会话前回到 INACTIVE：无条件清 condition/pauseReason/pending/deadline/evalInFlight 并换代
+     * （旧代在途评估的迟到回调按 epoch 作废）。<b>不落盘</b>（Task 2 兑现）：旧会话的快照须原样保留
+     * ——它可能正 PAUSED 等着 {@code /resume} 回来恢复，这里若写 CLEARED 会把它抹掉（spec §3.5）。
+     * 轮次/滚动记录等由下一次 {@link #activate} 或 restoreFrom 自行覆写，这里不越俎。
+     */
+    public void reset() {
+        long version;
+        synchronized (this) {
+            phase = GoalPhase.INACTIVE;
+            pauseReason = null;
+            condition = null;
+            autoTurnPending = false;
+            gapDeadlineEpochMs = null;
+            evalInFlight = false;
+            epoch = goalIds.incrementAndGet();
+            version = changed();
+        }
+        publish(version);
+        log.info("goal 已重置（换会话），旧会话快照保留");
+    }
+
     /** 熔断暂停（包内）：RUNNING→PAUSED(reason)，取消待发轮与倒计时；其余相态 no-op。 */
     void pause(PauseReason reason) {
         Objects.requireNonNull(reason, "reason");
@@ -303,17 +368,22 @@ public final class GoalManager implements UiChangeSource {
     }
 
     /**
-     * 用户派发了一轮对话。<b>推进 dispatchSerial</b>（一次轮对话一次变化），PAUSED 任意原因→RUNNING
-     * 并<b>重置全部熔断计数</b>（插话打断连击）；并清 autoTurnPending/gapDeadline——用户插话使挂起
+     * 用户派发了一轮对话。<b>推进 dispatchSerial</b>（一次轮对话一次变化），PAUSED（RESTORED 除外，见下）
+     * →RUNNING 并<b>重置全部熔断计数</b>（插话打断连击）；并清 autoTurnPending/gapDeadline——用户插话使挂起
      * 的自动轮与旧 verdict 作废（spec §5.2「挂起 verdict 单槽」），serial+1 同时使在飞评估的锁存
      * serial 过期（其迟到判定将被丢弃、在飞标志由该回调自清）。<b>不置 pending</b>：用户轮结束后
      * goal 槽照常发起评估（评估输入含该轮插话原文），verdict 再决定下一自动轮。INACTIVE/终态 no-op。
+     *
+     * <p><b>PAUSED(RESTORED) 例外</b>（spec §3.4）：跨会话恢复出的 goal 只认 {@code /goal-resume}，
+     * 普通消息只推进 dispatchSerial、不回 RUNNING、不清计数——否则 {@code -c} 回来随口一句
+     * 「先看下 git status」，这轮结束即评估 → 自动轮 → 循环悄悄重启，正是要避免的。
      */
     public void onUserDispatch() {
         long version = 0;
         synchronized (this) {
             if (phase == GoalPhase.INACTIVE || phase.isTerminal()) return;
             dispatchSerial++;                 // 对话边界推进：使先前锁存的评估 serial 过期
+            if (phase == GoalPhase.PAUSED && pauseReason == PauseReason.RESTORED) return;
             boolean real = false;
             if (phase == GoalPhase.PAUSED) {
                 phase = GoalPhase.RUNNING;
