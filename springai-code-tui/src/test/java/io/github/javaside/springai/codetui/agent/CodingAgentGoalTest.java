@@ -133,9 +133,13 @@ class CodingAgentGoalTest {
         assertEquals(GoalPhase.PAUSED, gm.phase());
         assertEquals(PauseReason.RESTORED, gm.snapshot().pauseReason(), "reset → 换 id → restoreFrom(target) 顺序正确");
         assertEquals("上次没跑完的目标", gm.snapshot().condition());
-        Session s = repo.findById(target);
-        assertEquals(GoalPersistentState.VERSION,
-                GoalPersistentState.fromJson(s.metadata().get(GoalPersistentState.METADATA_KEY).toString()).v(), "RESTORED 写回落在目标会话");
+        // 「RESTORED 写回落在目标会话」要从文件读回来的快照上断相位：seed 落盘的是 RUNNING/null，断 v()==VERSION
+        // 对「switchContext 压根没调 restoreFrom」的变异没有鉴别力（seed 的快照原样留着、版本号照样相等）。
+        GoalPersistentState persisted = GoalPersistentState.fromJson(
+                repo.findById(target).metadata().get(GoalPersistentState.METADATA_KEY).toString());
+        assertEquals(GoalPhase.PAUSED, persisted.phase(), "RESTORED 写回落在目标会话（文件里原是 RUNNING）");
+        assertEquals(PauseReason.RESTORED, persisted.pauseReason(), "写回的暂停原因是 RESTORED（文件里原是 null）");
+        assertEquals("上次没跑完的目标", persisted.condition());
     }
 
     /**

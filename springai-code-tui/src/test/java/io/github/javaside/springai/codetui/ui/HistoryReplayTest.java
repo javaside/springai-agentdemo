@@ -371,6 +371,9 @@ class HistoryReplayTest {
      * 跨会话恢复接线（spec §3.5）：目标会话 metadata 带快照时，{@code -c} / {@code /resume} 把 goal 恢复成
      * {@code PAUSED(RESTORED)}，回放头部改打恢复提示行（条件 + N/M 轮 + 两个出口）——<b>不得再说「已失效」</b>：
      * goal 没失效，它就在那儿等 {@code /goal-resume}。
+     *
+     * <p>两个出口分开断：spec 文案「已暂停，/goal-resume 继续 · /goal-stop 放弃」里，/goal-resume 与 /goal-stop
+     * 是一对——只断前者，「删掉 /goal-stop 放弃」的变异（用户看不出怎么放弃一个已恢复的 goal）杀不死。
      */
     @Test void restoredGoalPrintsResumeHintInsteadOfExpired() {
         ConversationState s = new ConversationState();
@@ -380,7 +383,8 @@ class HistoryReplayTest {
                 "已恢复上次会话", restored);
         List<String> lines = drainPending(s);
         assertTrue(lines.stream().anyMatch(l -> l.contains("上次会话有未完成的 goal") && l.contains("迁移完成")
-                && l.contains("3/25") && l.contains("/goal-resume")), "恢复提示行，实际：" + lines);
+                && l.contains("3/25") && l.contains("已暂停") && l.contains("/goal-resume 继续") && l.contains("/goal-stop 放弃")),
+                "恢复提示行（含「已暂停」与 /goal-resume / /goal-stop 两个出口），实际：" + lines);
         assertTrue(lines.stream().noneMatch(l -> l.contains("已失效")), "有快照不得再说已失效，实际：" + lines);
     }
 
@@ -389,8 +393,12 @@ class HistoryReplayTest {
      *
      * <p>断言口径说明：简报原文是 {@code noneMatch(contains("goal"))}，但历史里的自动轮消息本身就回放成
      * 「◎ goal 继续（自动轮，详情见评估轨迹）」一行（{@link #autoTurnMessageRendersAsSingleInfoLine}），那是历史正文的
-     * 如实回放、不是提示行，按原文写法实现正确也必红（实测）。故改为断言两类提示行都不出现：恢复行与「已失效」兜底行。
+     * 如实回放、不是提示行，按原文写法实现正确也必红（实测）。故改为对<b>两类提示行各自的独有片段</b>分别断不出现：
+     * 恢复行的「/goal-resume」与兜底行的「已失效」——两者在历史正文回放里都不会出现，且任一分支误打都能单独杀死。
      * 消息列表必须带自动轮痕迹——否则 {@code hasGoalTraces} 为 false、根本走不到「终态不打」那条分诊。
+     *
+     * <p>探针不能用「上次会话有未完成 goal」：恢复行的原文是「上次会话有未完成的<b>goal</b>」（多个「的」），
+     * 该探针只匹配得了「已失效」兜底行——「终态分支改打恢复行」的变异在它眼皮底下照过。
      */
     @Test void terminalRestoredPrintsNoGoalLine() {
         ConversationState s = new ConversationState();
@@ -400,8 +408,10 @@ class HistoryReplayTest {
                 "已恢复上次会话", done);
         List<String> lines = drainPending(s);
         assertTrue(lines.stream().anyMatch(l -> l.contains("◎ goal 继续")), "前置：历史带 goal 痕迹且已回放，实际：" + lines);
-        assertTrue(lines.stream().noneMatch(l -> l.contains("上次会话有未完成 goal")),
-                "终态不打恢复提示行，也不得退回「已失效」兜底，实际：" + lines);
+        assertTrue(lines.stream().noneMatch(l -> l.contains("/goal-resume")),
+                "终态不打恢复提示行（探针取恢复行独有的 /goal-resume），实际：" + lines);
+        assertTrue(lines.stream().noneMatch(l -> l.contains("已失效")),
+                "终态也不得退回「已失效」兜底，实际：" + lines);
     }
 
     /** 无快照（旧版本会话 / 解析失败）但有痕迹：仍走原「已失效」提示——兜底路径不变。 */

@@ -230,7 +230,7 @@ class CodeTuiViewSessionsPanelTest {
                 new org.springframework.ai.chat.messages.AssistantMessage("做了一半"));
         ConversationState st = new ConversationState();
         CodeTuiView v = openPanel(st, stub, root);
-        // 定位到 aaaaaa 行并回车：照 enterRestores_withRecheckAndValidation 的 mtime 定序 + ↓ + Enter 步骤
+        // 目录里只有这一个会话：面板打开即选中它，直接回车（无需 ↓ 定位）
         v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
         assertEquals(id, stub.switchedTo.get(stub.switchedTo.size() - 1));
         assertEquals(io.github.javaside.springai.codetui.agent.goal.PauseReason.RESTORED, stub.gm.snapshot().pauseReason(),

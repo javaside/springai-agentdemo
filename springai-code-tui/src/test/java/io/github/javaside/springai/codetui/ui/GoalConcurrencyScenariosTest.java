@@ -437,9 +437,21 @@ class GoalConcurrencyScenariosTest {
         assertEquals(eventsBefore, rig.h().sessions.events.size(), "drain 后仍无新增");
         assertEquals(1, rig.h().submitted.size(), "无新轮");
         assertEquals(1, rig.h().evaluator.calls.get(), "无新评估");
-        assertEquals(0, countLinesContaining(rig.sink().lines, "◎ goal 终态"), "/clear 是静默清理，不铺终态行");
-        assertFalse(rig.sink().lines.stream().anyMatch(l -> l.contains("SATISFIED")),
-                "迟到的 SATISFIED 不得出现在任何提示行，实际：" + rig.sink().lines);
+        List<String> sinkAfterClear = List.copyOf(rig.sink().lines);   // 阳性对照段之前的快照：下面的 ==0 只对它断
+        assertEquals(0, countLinesContaining(sinkAfterClear, "◎ goal 终态"), "/clear 是静默清理，不铺终态行");
+        assertFalse(sinkAfterClear.stream().anyMatch(l -> l.contains("SATISFIED")),
+                "迟到的 SATISFIED 不得出现在任何提示行，实际：" + sinkAfterClear);
+
+        // 阳性对照：上面的「==0」只有在 sink 通道对 goal 提示行<b>活着</b>时才有鉴别力。本 rig 里 activate 直调
+        // Manager（不经 /goal 命令、不打「已设定」行）、自动轮 dispatch 也不回显，/clear 的 INACTIVE 同样不打行——
+        // 实测 /clear 后 sink 里一条 goal 行都没有，空 sink 下「终态行计数 0」恒真。故在同一 rig 上制造一次
+        // 真实转移（RUNNING → PAUSED(ESC)），断 goalNoticeIfTransitioned 的行确实落到 sink：通道活着，上面的 0 才可信。
+        gm.activate("阳性对照：验证 goal 提示行能落到 sink");
+        gm.pauseByEsc();
+        rig.v().runPendingUiUpdatesForTest();
+        rig.v().tickForTest();
+        assertTrue(countLinesContaining(rig.sink().lines, "◎ goal 已暂停（ESC）") >= 1,
+                "阳性对照：goal 提示行须经同一条 sink 通道可见（否则上面的「终态行 == 0」是空 sink 恒真），实际：" + rig.sink().lines);
     }
 
     // ── 场景⑩：慢评估中替换新条件——旧 verdict 不作用新 goal ────────────
