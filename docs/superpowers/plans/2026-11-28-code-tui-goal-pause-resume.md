@@ -122,6 +122,7 @@
   @Test void resumedTurnUsesAutoPromptAndCounts() {
       GoalManager gm = new GoalManager(cfg(), null);
       gm.activate("迁移完成且测试全绿");
+      gm.takeAutoTurn();                                    // 首轮：turnsUsed=1（不先发轮，beginEvaluation 会因 pending 返回 -1）
       gm.beginEvaluation();
       gm.onVerdict(gm.currentEpoch(), new GoalVerdict(GoalVerdict.Outcome.UNSATISFIED,
               "还差两个模块", false, "✓ A ✗ B", "raw"));
@@ -327,11 +328,10 @@
       g.bindSession(null, fr, () -> "s1");
       g.activate("g");
       g.takeAutoTurn();                                      // turnsUsed=1，首轮落盘已完成
+      g.beginEvaluation();                                   // 评估在飞；这一步自己也落盘，必须在武装钩子之前做
       long epoch = g.currentEpoch();
       armed.set(true);
-      Thread a = new Thread(() -> {                          // 评估线程：UNSAT → pending，落盘时卡在 save
-          g.beginEvaluation(); g.onVerdict(epoch, unsat("r", null));
-      });
+      Thread a = new Thread(() -> g.onVerdict(epoch, unsat("r", null)));   // 评估线程：UNSAT → pending，落盘卡在 save
       a.start();
       assertTrue(enteredSave.await(5, TimeUnit.SECONDS));
       Thread b = new Thread(g::takeAutoTurn);                // UI 线程：turnsUsed=2，落盘应卡在 persistLock
@@ -805,7 +805,8 @@
       submit(v, "/goal-pause");                 // INACTIVE：不动回合
       assertFalse(s.isIdle(), "非 RUNNING 不得取消在飞回合");
       assertTrue(s.notice().contains("尚未设定"), s.notice());
-      h.gm.activate("g"); h.gm.terminate(GoalPhase.SATISFIED);
+      h.gm.activate("g");
+      h.gm.onVerdict(h.gm.currentEpoch(), new GoalVerdict(GoalVerdict.Outcome.SATISFIED, "全绿", false, null, "raw"));   // 终态（ui 包测试调不到包内 terminate）
       submit(v, "/goal-pause");
       assertTrue(s.notice().contains("已结束") && s.notice().contains("SATISFIED"), s.notice());
       h.gm.activate("g2"); h.gm.pauseByCommand();
