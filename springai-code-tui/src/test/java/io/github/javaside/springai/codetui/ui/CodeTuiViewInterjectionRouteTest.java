@@ -215,7 +215,12 @@ class CodeTuiViewInterjectionRouteTest {
         assertNull(h.submittedSkills.get(0), "技能是一次性的，不该粘在下一条消息上");
     }
 
-    /** 空参数没有意义，给提示而不是排一条空消息。 */
+    /**
+     * 空参数没有意义，给提示而不是排一条空消息。
+     *
+     * <p>菜单开着时回车归菜单（带参数命令填 {@code /queue } 不提交），分发分支的裸 {@code /queue} 只有在菜单
+     * 关掉后才可达——用户 Esc 关菜单再回车就是这条路。菜单行为另见 {@link #menuEnterOnQueueFillsSpaceAndKeepsQuiet}。
+     */
     @Test
     @DisplayName("/queue 不带内容时给提示")
     void bareQueueCommandShowsNotice() {
@@ -224,11 +229,30 @@ class CodeTuiViewInterjectionRouteTest {
         CodeTuiView v = new CodeTuiView(s, h, Path.of("."));
         s.onTurnStarted(1);
 
-        type(v, "/queue");
+        v.setInputForTest("/queue");
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));   // 菜单激活时 Esc 只关菜单，不取消回合
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
 
         assertEquals(0, s.queuedCount());
         assertEquals(List.of(), h.interjected, "空 /queue 更不该走插话");
         assertEquals("用法：/queue <消息> — 排到下一回合再发", s.notice());
         assertEquals("/queue", v.inputTextForTest(), "输入保留：用户多半是想接着把内容打完");
+    }
+
+    /** 菜单回车对带参数命令 = 「就选它」：填 name+空格、不提交、不报用法——用户正要打参数。 */
+    @Test
+    @DisplayName("菜单回车选 /queue：填 /queue 加空格，不提交不提示")
+    void menuEnterOnQueueFillsSpaceAndKeepsQuiet() {
+        ConversationState s = new ConversationState();
+        Handler h = new Handler();
+        CodeTuiView v = new CodeTuiView(s, h, Path.of("."));
+        s.onTurnStarted(1);
+
+        type(v, "/queue");
+
+        assertEquals("/queue ", v.inputTextForTest(), "带尾空格，光标在后");
+        assertEquals(0, s.queuedCount(), "不提交");
+        assertEquals(List.of(), h.interjected, "不插话");
+        assertEquals("", s.notice(), "不该报用法——用户还没打参数，不是打错了");
     }
 }

@@ -83,17 +83,45 @@ class CodeTuiViewGoalCommandTest {
     }
 
     @Test
-    @DisplayName("裸 /goal（INACTIVE）：多行用法进 scrollback，不再是一行 notice")
-    void bareGoalWhenInactivePrintsUsageBlockNotNotice(@TempDir Path root) {
+    void bareGoalKeepsInputAndHintsUsage(@TempDir Path root) {
         ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
         CodeTuiView v = new CodeTuiView(s, h, root);
-        submit(v, "/goal    ");
+        // 菜单开着时回车归菜单（填空格），分发分支的裸 /goal 只有在菜单关掉后才可达——用户 Esc 关菜单再回车就是这条路
+        v.setInputForTest("/goal"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals("/goal ", v.inputTextForTest(), "菜单回车：填 name+空格、不提交");
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.BACKSPACE));
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
+        assertEquals(GoalPhase.INACTIVE, h.gm.phase(), "裸 /goal 不得 activate");
+        assertEquals("/goal", v.inputTextForTest(), "照 /queue 先例：分发分支不清输入框，用户多半是想接着打条件");
+        assertTrue(s.notice().contains("/goal <条件>"), "用法提示要在输入框上方：" + s.notice());
+        assertTrue(drain(s).isEmpty(), "裸 /goal 不铺面板也不铺用法块——那是 /goal-status 的事");
+    }
+
+    @Test
+    @DisplayName("/goal-status（INACTIVE）：多行用法进 scrollback，不再是一行 notice")
+    void goalStatusWhenInactivePrintsUsageBlockNotNotice(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        submit(v, "/goal-status");
         assertEquals(GoalPhase.INACTIVE, h.gm.phase());
+        assertEquals("", v.inputTextForTest(), "/goal-status 执行后输入框清空");
         assertEquals("", s.notice(), "用法走 scrollback，不再是一行 notice");
         List<String> lines = drain(s);
         for (String needle : List.of("/goal <条件>", "/goal-pause", "/goal-resume", "/goal-stop")) {
             assertTrue(anyContains(lines, needle), "用法块缺 " + needle + "：" + lines);
         }
+    }
+
+    @Test
+    void goalStatusPrintsPanelWhenActive(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("迁移完成");
+        submit(v, "/goal-status");
+        assertEquals(GoalPhase.RUNNING, h.gm.phase(), "/goal-status 只读，不动状态机");
+        List<String> lines = drain(s);
+        assertTrue(anyContains(lines, "◎ goal：迁移完成") && anyContains(lines, "/goal-pause"), "面板：" + lines);
     }
 
     @Test
@@ -144,18 +172,38 @@ class CodeTuiViewGoalCommandTest {
     }
 
     @Test
-    void menuBareGoalFirstAndTabCompletesPause(@TempDir Path root) {
+    void menuEnterOnGoalFillsWithTrailingSpaceAndDoesNotRun(@TempDir Path root) {
         ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
         CodeTuiView v = new CodeTuiView(s, h, root);
         h.gm.activate("g");
-        v.setInputForTest("/goal"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));   // 菜单首个匹配须是裸 /goal
-        assertEquals(GoalPhase.RUNNING, h.gm.phase(), "/goal 必须排在 /goal-pause 之前，否则回车误选暂停");
+        v.setInputForTest("/goal"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));   // 菜单首个匹配仍是 /goal
+        assertEquals(GoalPhase.RUNNING, h.gm.phase(), "菜单回车不得误选 /goal-pause（/goal 仍是首个匹配）");
+        assertEquals("/goal ", v.inputTextForTest(), "带参数命令：填 name+空格、不提交，用户直接接着打条件");
         List<String> lines = drain(s);
-        assertTrue(anyContains(lines, "◎ goal：g") && anyContains(lines, "/goal-pause") && anyContains(lines, "/goal-stop"),
-                "RUNNING 面板末尾列可用操作：" + lines);
+        assertTrue(lines.isEmpty(), "菜单回车不该执行任何东西：" + lines);
         v.setInputForTest("/goal-p"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.TAB)); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));
         assertEquals(GoalPhase.PAUSED, h.gm.phase(), "Tab 补全出 /goal-pause 并执行");
         assertEquals(PauseReason.COMMAND, h.gm.snapshot().pauseReason());
+    }
+
+    @Test
+    void menuTabOnQueueFillsWithTrailingSpace(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        v.setInputForTest("/que"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.TAB));
+        assertEquals("/queue ", v.inputTextForTest(), "/queue 带参数：Tab 补全带尾空格");
+        assertEquals(0, s.queuedCount(), "Tab 不提交");
+    }
+
+    @Test
+    void menuEnterOnGoalStatusRunsIt(@TempDir Path root) {
+        ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
+        CodeTuiView v = new CodeTuiView(s, h, root);
+        h.gm.activate("g");
+        v.setInputForTest("/goal-s"); v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ENTER));   // 唯一匹配 /goal-status
+        assertEquals("", v.inputTextForTest(), "无参数命令：菜单回车直接执行、清输入框");
+        List<String> lines = drain(s);
+        assertTrue(anyContains(lines, "◎ goal：g"), "执行的是状态面板：" + lines);
     }
 
     @Test
@@ -163,7 +211,7 @@ class CodeTuiViewGoalCommandTest {
         ConversationState s = new ConversationState(); GoalHandler h = new GoalHandler();
         CodeTuiView v = new CodeTuiView(s, h, root);
         h.gm.activate("g"); h.gm.pauseByCommand();
-        submit(v, "/goal");
+        submit(v, "/goal-status");
         List<String> lines = drain(s);
         assertTrue(anyContains(lines, "PAUSED(COMMAND)") && anyContains(lines, "/goal-resume") && anyContains(lines, "/goal-stop"), lines.toString());
     }
@@ -186,7 +234,7 @@ class CodeTuiViewGoalCommandTest {
         CodeTuiView v = new CodeTuiView(s, h, root);
         submit(v, "/help");
         List<String> lines = drain(s);
-        assertEquals(4, lines.stream().filter(l -> l.strip().startsWith("/goal")).count(), lines.toString());
+        assertEquals(5, lines.stream().filter(l -> l.strip().startsWith("/goal")).count(), "/goal /goal-status /goal-pause /goal-resume /goal-stop：" + lines);
     }
 
     @Test
@@ -259,9 +307,9 @@ class CodeTuiViewGoalCommandTest {
         assertFalse(s.notice().isEmpty(), "应打 notice「没有进行中的 goal」，实际：\"" + s.notice() + "\"");
         assertTrue(s.notice().contains("没有进行中的 goal"), "notice 文案，实际：" + s.notice());
 
-        // 终态报告面板仍可裸 /goal 查看（stop 的 notice 不代表报告消失）
+        // 终态报告面板仍可 /goal-status 查看（stop 的 notice 不代表报告消失）
         s.setNotice("");
-        submit(v, "/goal");
+        submit(v, "/goal-status");
         List<String> panel = drain(s);
         assertTrue(anyContains(panel, "目标 A") && anyContains(panel, "SATISFIED"),
                 "终态报告面板仍可 /goal 查看，实际：" + panel);
@@ -288,14 +336,14 @@ class CodeTuiViewGoalCommandTest {
                 new GoalVerdict(GoalVerdict.Outcome.SATISFIED, "全部测试通过", false, null, ""));
         assertEquals(GoalPhase.SATISFIED, h.gm.phase(), "前置：已进终态");
 
-        submit(v, "/goal");
+        submit(v, "/goal-status");
         List<String> lines = drain(s);
         assertTrue(anyContains(lines, "目标 A"), "终态面板仍显示该次条件，实际：" + lines);
         assertTrue(anyContains(lines, "SATISFIED"), "终态相位要在，实际：" + lines);
         assertTrue(anyContains(lines, "全部测试通过"), "终态结论（报告）要在，实际：" + lines);
 
         h.gm.activate("目标 B");                          // 下一个 goal：旧报告不得阴魂不散
-        submit(v, "/goal");
+        submit(v, "/goal-status");
         List<String> fresh = drain(s);
         assertTrue(anyContains(fresh, "目标 B") && anyContains(fresh, "RUNNING"),
                 "新 goal 面板要立起来，实际：" + fresh);

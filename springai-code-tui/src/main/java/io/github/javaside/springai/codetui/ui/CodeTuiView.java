@@ -401,8 +401,16 @@ public final class CodeTuiView extends InlineApp {
     /** 下一个长文本编号；随草稿清空复位——每条消息都从 [TEXT1] 重新计（与图片编号独立）。 */
     private int nextTextNo = 1;
 
-    /** 斜杠命令（自动补全 + 分发）。 */
-    private record SlashCommand(String name, String desc) {}
+    /**
+     * 斜杠命令（自动补全 + 分发）。
+     *
+     * @param takesArgs true = 命令需要后接参数（{@code /queue <消息>}、{@code /goal <条件>}）：补全菜单里
+     *        Tab / Enter 填 {@code name + " "} 而<b>不提交</b>——中间那个空格是语法的一部分，不该让人再敲一遍；
+     *        填完就提交则会落到「参数为空」的用法提示，等于白选一次。无参数命令照旧直接执行。
+     */
+    private record SlashCommand(String name, String desc, boolean takesArgs) {
+        SlashCommand(String name, String desc) { this(name, desc, false); }
+    }
     private static final List<SlashCommand> COMMANDS = List.of(
             new SlashCommand("/model",   "切换 AI 模型"),
             new SlashCommand("/compact", "压缩会话历史（手动）"),
@@ -423,14 +431,15 @@ public final class CodeTuiView extends InlineApp {
             new SlashCommand("/diff", "查看工作树改动（git diff + 未跟踪清单，不经模型）"),
             new SlashCommand("/fork",    "分叉当前会话（历史复制到新会话，原会话保留）"),
             new SlashCommand("/tasks",   "查看后台任务（可展开结果 / 终止）"),
-            // /goal 必须排在 /goal-pause /goal-resume /goal-stop 之前：与上面 /skill·/skills 同一个坑——
-            // 补全菜单默认高亮首个前缀匹配，/goal-* 若排在前，输入 "/goal" 直接回车会误选成暂停（spec §3.1）。
-            new SlashCommand("/goal",     "目标循环：/goal <条件> 设定 · 裸 /goal 查看状态"),
+            new SlashCommand("/goal",     "目标循环：/goal <条件> 设定（状态看 /goal-status）", true),
+            // /goal-* 是 /goal 的前缀扩展：/goal 仍须排最前——菜单首个匹配决定输入 "/goal" 回车选到谁。
+            // 但 /goal 现在 takesArgs（回车只填不提交），误选的后果从「直接暂停」降为「多打几个字」。
+            new SlashCommand("/goal-status", "查看目标循环状态（条件 / 相位 / 轮次 / token / 评估轨迹）"),
             new SlashCommand("/goal-pause",  "暂停目标循环（等同 Esc 一次；/goal-resume 恢复）"),
             new SlashCommand("/goal-resume", "从暂停处恢复目标循环（含重启后恢复的会话）"),
             new SlashCommand("/goal-stop",   "停止并清除目标循环"),
             new SlashCommand("/continue", "继续执行上一批未完成的计划"),
-            new SlashCommand("/queue",   "排到下一回合再发（默认 Enter 是立即插话）"),
+            new SlashCommand("/queue",   "排到下一回合再发（默认 Enter 是立即插话）", true),
             new SlashCommand("/help",    "显示可用命令与快捷键"),
             new SlashCommand("/exit",    "退出"));
 
@@ -2506,9 +2515,22 @@ public final class CodeTuiView extends InlineApp {
         if (k.code() == KeyCode.UP)   { slashIndex = (slashIndex - 1 + n) % n; return EventResult.HANDLED; }
         if (k.code() == KeyCode.DOWN) { slashIndex = (slashIndex + 1) % n;     return EventResult.HANDLED; }
         // !hasShift()：Shift+Tab 也是 code=TAB，不加守卫就会被补全吃掉、切不了权限模式
-        if ((k.code() == KeyCode.TAB || k.isChar('\t')) && !k.hasShift()) { inputState.setText(m.get(slashIndex).name()); return EventResult.HANDLED; }
+        SlashCommand sel = m.get(slashIndex);
+        if ((k.code() == KeyCode.TAB || k.isChar('\t')) && !k.hasShift()) {
+            // 带参数命令补全到 name+空格：中间那个空格是语法（/queue <消息>），让人自己敲等于补全只做一半
+            inputState.setText(sel.takesArgs() ? sel.name() + " " : sel.name());
+            inputState.moveCursorToEnd();
+            return EventResult.HANDLED;
+        }
         if (k.code() == KeyCode.ENTER || k.isChar('\r') || k.isChar('\n')) {
-            inputState.setText(m.get(slashIndex).name());
+            if (sel.takesArgs()) {
+                // 回车对带参数命令 = 「就选它」，不是「运行它」：填 name+空格、不提交，光标停在后面接着打参数。
+                // 提交裸 "/goal" 只会得到「参数为空」的用法提示——那等于让用户白按一次。
+                inputState.setText(sel.name() + " ");
+                inputState.moveCursorToEnd();
+                return EventResult.HANDLED;
+            }
+            inputState.setText(sel.name());
             submitInput();                        // 复用分发：/model→选择器，/help→帮助
             return EventResult.HANDLED;
         }
@@ -2775,7 +2797,20 @@ public final class CodeTuiView extends InlineApp {
         if (cmd.equals("/goal-pause"))  { clearInput(); goalPauseByCommand(); return; }
         if (cmd.equals("/goal-resume")) { clearInput(); goalResumeByCommand(); return; }
         if (cmd.equals("/goal-stop"))   { clearInput(); clearGoal("goal-stop"); return; }
-        if (cmd.equals("/goal") || cmd.startsWith("/goal ")) {   // 目标循环：参数切分照 /queue 先例（cmd 是整行 strip 后文本）
+        if (cmd.equals("/goal-status")) {              // 状态面板：只读，任何时刻可查（与裸 /goal 的旧职责对调）
+            clearInput();
+            GoalManager gm = onSubmit.goal();
+            if (gm == null) { state.setNotice("goal 未启用"); return; }
+            printGoalPanel(gm.snapshot());
+            return;
+        }
+        if (cmd.equals("/goal")) {                      // 裸 /goal 照 /queue 先例：不清输入框，用户多半是想接着打条件
+            GoalManager gm = onSubmit.goal();
+            if (gm == null) { clearInput(); state.setNotice("goal 未启用"); return; }
+            state.setNotice("用法：/goal <条件> — 设定目标循环，agent 跨轮自主推进直到评估器判定达成；状态看 /goal-status");
+            return;
+        }
+        if (cmd.startsWith("/goal ")) {                 // 目标循环：参数切分照 /queue 先例（cmd 是整行 strip 后文本）
             clearInput();
             handleGoalCommand(cmd.substring("/goal".length()).strip());
             return;
@@ -2917,7 +2952,8 @@ public final class CodeTuiView extends InlineApp {
     private void handleGoalCommand(String rest) {
         GoalManager gm = onSubmit.goal();
         if (gm == null) { state.setNotice("goal 未启用"); return; }
-        if (rest.isEmpty()) { printGoalPanel(gm.snapshot()); return; }
+        // 裸 "/goal "（只有空格）与裸 "/goal" 同口径：给用法、不铺面板——面板归 /goal-status
+        if (rest.isEmpty()) { state.setNotice("用法：/goal <条件> — 设定目标循环；状态看 /goal-status"); return; }
         if (rest.equals("clear") || rest.equals("stop")) { clearGoal(rest); return; }
         if (rest.length() > 4000) { state.setNotice("条件超 4000 字符（当前 " + rest.length() + "），请精简"); return; }
         if (onSubmit.permissionMode() == PermissionMode.DEFAULT) {   // 循环的自动轮会提交工具调用：
@@ -3004,18 +3040,18 @@ public final class CodeTuiView extends InlineApp {
     }
 
     /**
-     * 裸 {@code /goal} 且从未设定（INACTIVE）时的多行用法块（spec §3.2）。
+     * {@code /goal-status} 且从未设定（INACTIVE）时的多行用法块（spec §3.2；原由裸 {@code /goal} 承担）。
      *
      * <p><b>为什么走 scrollback 而不是 notice</b>：五行用法塞不进一行小字，原 notice 版用户体感「什么都没有」；
      * 三条新命令若只藏在补全菜单里，不敲 {@code /} 的人永远发现不了——这是它们在界面上唯一主动露脸的地方。
      */
     private void printGoalUsage() {
         state.pushInfo("◎ goal 用法：");
-        state.pushInfo("  /goal <条件>    设定目标，agent 跨轮自主推进直到评估器判定达成");
-        state.pushInfo("  /goal           查看状态");
-        state.pushInfo("  /goal-pause     暂停（等同 Esc 一次）");
-        state.pushInfo("  /goal-resume    从暂停处恢复");
-        state.pushInfo("  /goal-stop      停止并清除");
+        state.pushInfo("  /goal <条件>      设定目标，agent 跨轮自主推进直到评估器判定达成");
+        state.pushInfo("  /goal-status     查看状态（条件 / 相位 / 轮次 / token / 评估轨迹）");
+        state.pushInfo("  /goal-pause      暂停（等同 Esc 一次）");
+        state.pushInfo("  /goal-resume     从暂停处恢复");
+        state.pushInfo("  /goal-stop       停止并清除");
     }
 
     /**
