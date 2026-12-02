@@ -37,7 +37,8 @@
 | 命令 | 行为 |
 |---|---|
 | `/goal <条件>` | 不变：设定并立即排首轮 |
-| `/goal` | 多行进 scrollback（§3.2） |
+| `/goal` | ~~多行进 scrollback（§3.2）~~ → **2026-12-02 变更**：照 `/queue` 先例不清输入框、只给一行用法 notice；状态面板移交 `/goal-status`（见本节末「后续变更」） |
+| `/goal-status` | **2026-12-02 新增**：多行状态面板进 scrollback（§3.2 原裸 `/goal` 的职责） |
 | `/goal-pause` | RUNNING → 取消在飞回合 + `PAUSED(COMMAND)`；其余相位只提示不动 |
 | `/goal-resume` | PAUSED(任意原因) → RUNNING，重置熔断计数，**立刻排一个自动轮**；其余相位只提示 |
 | `/goal-stop` | 任何非终态 → `CLEARED`，回显被清条件（原 `/goal stop` / `/goal clear` 保留为隐藏别名） |
@@ -52,6 +53,13 @@
 ```
 
 `/help` 自然多出三行。别名 `/goal stop` / `/goal clear` 不进菜单，reference.md 留一句「兼容旧写法」。
+
+> **后续变更（2026-12-02，用户实机反馈）**：裸 `/goal` 查状态「太难用」——补全菜单里选中它回车就直接执行了，想打条件得重新来。改为：
+> - 状态面板移交新命令 **`/goal-status`**（菜单项，无参数，回车即执行）；§3.2 的「裸 `/goal` 输出」自该日起读作「`/goal-status` 的输出」。
+> - 裸 `/goal` 照 `/queue` 先例：**不清输入框**，一行 notice `用法：/goal <条件> — …；状态看 /goal-status`。
+> - `SlashCommand` 增 `takesArgs` 标记（`/goal`、`/queue` 为 true）：补全菜单里 **Tab / Enter 一律填 `name + " "`、不提交**——中间那个空格是语法的一部分，不该让人再敲一遍；填完就提交会落到「参数为空」的用法提示，等于白选一次。无参数命令回车行为不变。
+> - 菜单顺序硬约束仍成立（`/goal` 须排 `/goal-*` 前），但误选后果从「直接暂停」降为「多打几个字」。
+> - 旧别名 `/goal stop` / `/goal clear` 保留。
 
 ### 3.2 裸 `/goal` 的输出
 

@@ -373,9 +373,9 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 | `/diff` | daemon 线程 `runDiff`：`GitSnapshot.capture`（`diff HEAD` + 未跟踪列名/字节数）→ `pushRawLines` 按 `Kind.DIFF` ≤200 行/批逐字下沉（`diffEpoch` 代际守卫：/clear 与会话切换换代、在飞批次弃写；`diffRunning` 单飞） | 无（只读，daemon 下沉；**Esc 不取消**——git 亚秒级） |
 | `/fork` | `forkSession(currentSessionId)` + `switchToSession` 切换序列 | `!isBusy()`；空会话提示不分叉 |
 | `/tasks` | `openTasksPanel()` | **刻意无闸门**（后台任务与回合两套线程，忙时恰是最想看的时刻） |
-| `/goal` `/goal-pause` `/goal-resume` `/goal-stop` | 裸 `/goal` → `printGoalPanel`（INACTIVE 打用法块、否则面板末行列可用操作）；`/goal <条件>` → `gm.activate`；隐藏别名 `/goal stop`/`clear` 与 `/goal-stop` 共用 `clearGoal()`；三条连字符命令各占一条整行 equals 分支：`goalPauseByCommand()`（复用 Esc 第一级取消体再 `pauseByCommand()`）/ `goalResumeByCommand()`（`resume()`，下一空闲批派自动轮）/ `clearGoal()`。详见 [21](#21-目标循环goal) | **刻意无忙碌闸门**（`activate` 只改状态机、不碰在飞回合；`/goal-pause` 仅 RUNNING 才碰回合，其余相位只提示）。`COMMANDS` 里 `/goal` 必须排在 `/goal-pause` 前（同 `/skill`/`/skills` 坑） |
+| `/goal <条件>` `/goal-status` `/goal-pause` `/goal-resume` `/goal-stop` | `/goal-status` → `printGoalPanel`（INACTIVE 打用法块、否则面板末行列可用操作）；裸 `/goal` 照 `/queue` 先例不清输入框、只给一行用法；`/goal <条件>` → `gm.activate`；隐藏别名 `/goal stop`/`clear` 与 `/goal-stop` 共用 `clearGoal()`；三条连字符命令各占一条整行 equals 分支：`goalPauseByCommand()`（复用 Esc 第一级取消体再 `pauseByCommand()`）/ `goalResumeByCommand()`（`resume()`，下一空闲批派自动轮）/ `clearGoal()`。详见 [21](#21-目标循环goal) | **刻意无忙碌闸门**（`activate` 只改状态机、不碰在飞回合；`/goal-pause` 仅 RUNNING 才碰回合，其余相位只提示）。`/goal` 与 `/queue` 在 `COMMANDS` 里标 `takesArgs=true`：补全菜单 Tab/Enter 填 `name + " "` 不提交（`onSlashMenuKey`）。`COMMANDS` 里 `/goal` 仍须排在 `/goal-*` 前（同 `/skill`/`/skills` 坑），但误选后果已从「直接暂停」降为「多打几个字」 |
 | `/continue` | 固定提示词 + `backgroundDigestForContinue()` | 忙则 enqueue |
-| `/queue <msg>` | 取 body 后 enqueue/dispatch | 刻意用斜杠命令而非 Alt+Enter（终端区分不了修饰键会静默错路由成插话） |
+| `/queue <msg>` | 取 body 后 enqueue/dispatch | 刻意用斜杠命令而非 Alt+Enter（终端区分不了修饰键会静默错路由成插话）；`takesArgs=true`，菜单补全带尾空格 |
 | `/help` `/exit` `/quit` | `printHelp()` / `shutdownAndQuit()` | — |
 
 附件识别分支**必须排在所有命令之后**（否则 `/help docs/bug.png` 也会被识别成带图），
@@ -1335,8 +1335,8 @@ OSC 0/2 双发是因为不同终端认的不是同一个。`sanitize` 剥掉全�
 
 ## 21. 目标循环（`/goal`）
 
-入口 `/goal <条件>` / 裸 `/goal` / `/goal-pause` / `/goal-resume` / `/goal-stop`（`CodeTuiView.COMMANDS`
-四项，分发见 [5](#5-斜杠命令)）。核心类 `agent.goal.GoalManager`（状态机 + 熔断计数 + 快照落盘/恢复）、
+入口 `/goal <条件>` / `/goal-status` / `/goal-pause` / `/goal-resume` / `/goal-stop`（`CodeTuiView.COMMANDS`
+五项，分发见 [5](#5-斜杠命令)）。核心类 `agent.goal.GoalManager`（状态机 + 熔断计数 + 快照落盘/恢复）、
 `GoalEvaluationRunner`（评估在独立线程异步起跑，verdict 经 `onVerdict(epoch, v)` 按 epoch / phase /
 dispatchSerial 三门作废迟到回调）、`ChatClientGoalEvaluator`（独立小模型）、`GoalPersistentState`（落盘快照
 record）。设计稿：[2026-09-23 基线](../../docs/superpowers/specs/2026-09-23-code-tui-goal-design.md)、
@@ -1347,8 +1347,10 @@ record）。设计稿：[2026-09-23 基线](../../docs/superpowers/specs/2026-09
   排队清空），再 `pauseByCommand()` 记 `PAUSED(COMMAND)`——Esc 对 COMMAND/RESTORED 不升级，放弃须显式
   `/goal-stop`。`/goal-resume` → `goalResumeByCommand()`：仅 PAUSED，`resume()` 回 RUNNING、四族熔断计数
   清零、置 `autoTurnPending`，下一空闲批的 goal 槽走 `takeAutoTurn` 派自动轮（目标 / 上轮结论 / 进度账本
-  三段脚手架）。`/goal-stop` 与隐藏别名 `/goal stop`/`clear` 共用 `clearGoal()`。裸 `/goal` →
-  `printGoalPanel` 全走 `pushInfo`：INACTIVE 打用法块、非 INACTIVE 面板末尾按相位列可用操作；
+  三段脚手架）。`/goal-stop` 与隐藏别名 `/goal stop`/`clear` 共用 `clearGoal()`。`/goal-status` →
+  `printGoalPanel` 全走 `pushInfo`：INACTIVE 打用法块、非 INACTIVE 面板末尾按相位列可用操作。裸 `/goal`
+  照 `/queue` 先例不清输入框、只给一行用法 notice（`/goal <条件>` 与 `/queue <消息>` 在 `COMMANDS` 里标
+  `takesArgs=true`：补全菜单 Tab/Enter 填 `name + " "` 不提交）；
   `goalNoticeIfTransitioned` 对 RESTORED 不打变迁行（回放头部已有一行，避免双份），且其差分基线由
   `seedGoalNoticeBaseline()` 在 **View 构造末尾**与 **`switchToSession` 步骤 7 之后**各播种一次——`-c` / `/resume` /
   `/fork` 落到 View 手上的 goal 是「已经在那里」的相位（`-c` 在 `new View` 之前就 `restoreFrom`），不播种则
