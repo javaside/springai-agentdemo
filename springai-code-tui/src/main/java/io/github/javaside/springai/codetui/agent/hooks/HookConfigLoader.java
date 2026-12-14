@@ -28,7 +28,7 @@ public final class HookConfigLoader {
 
     private HookConfigLoader() {}
 
-    /** 生产入口：~/.codetui/hooks.json + <root>/.codetui/hooks.json。 */
+    /** 生产入口：~/.codetui/hooks.json + {@code <root>}/.codetui/hooks.json。 */
     public static List<HookDefinition> load(Path root) {
         return load(Path.of(System.getProperty("user.home")).resolve(".codetui").resolve("hooks.json"),
                 root.resolve(".codetui").resolve("hooks.json"));

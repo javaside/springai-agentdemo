@@ -31,7 +31,7 @@ public record GitSnapshot(String statLine, List<String> body, List<String> untra
     }
 
     /**
-     * ProcessBuilder 默认实现：拼 `git -C root <args>` 后委托 {@link #exec}（重定向/超时/清理细节见其 javadoc）。
+     * ProcessBuilder 默认实现：拼 {@code git -C root <args>} 后委托 {@link #exec}（重定向/超时/清理细节见其 javadoc）。
      */
     public static final GitCommand PROCESS = (root, args) -> {
         List<String> cmd = new ArrayList<>(args.length + 3);
