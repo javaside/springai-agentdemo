@@ -26,7 +26,7 @@ import java.util.Map;
  *
  * <p><b>三条关键设计</b>：
  * <ol>
- *   <li><b>从 {@link CompactionResult#archivedEvents()} 捞，不是从 {@link CompactionRequest#events()}</b>。
+ *   <li><b>从 {@link CompactionResult#coveredEvents()} 捞，不是从 {@link CompactionRequest#events()}</b>。
  *       没被压掉的引用<b>还在原处</b>，从请求侧捞会把它们再列一遍——清单于是随每次压缩膨胀，
  *       而且和原文说的是同一件事。</li>
  *   <li><b>清单事件必须带 {@link VisionMaterializer#SYNTHETIC_KEY} 标记</b>。它是一条新造的
