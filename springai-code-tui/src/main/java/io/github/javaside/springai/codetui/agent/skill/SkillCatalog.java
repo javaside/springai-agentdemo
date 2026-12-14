@@ -34,13 +34,18 @@ import java.util.Map;
  *
  * <p><b>两侧都装不会重复</b>：镜像仓库（如 hyperframes 把 {@code .claude/skills} 与
  * {@code .agents/skills} 维护成字节级镜像）的同一技能 frontmatter name 相同——本类按 name 汇入
- * {@link LinkedHashMap}（后勝ち），库层 {@code SkillsTool.toSkillsMap} 亦为 name→skill 的 HashMap，
- * 双重去重后清单与工具里各只剩一条。<b>防重复靠去重，不靠少读目录。</b>
+ * {@link LinkedHashMap}（后勝ち），工具侧 {@link SkillToolFactory} 亦按 name 建表，
+ * 清单与工具里各只剩一条。<b>防重复靠去重，不靠少读目录。</b>
  *
  * <p><b>为何按「层」精确扫目录</b>：已核实 {@link Skills#loadResource} 会对每个 Resource 调
  * {@code getFile()} 当成<b>目录</b>交给 {@code loadDirectory} 递归遍历——它期望「技能根目录」而非单个
  * {@code SKILL.md}，且递归会把层根之外的杂物也捞进来。故这里每层都传<b>精确的</b>
- * {@code <base>/<目录名>}，Builder 亦用 {@code addSkillsDirectory}。
+ * {@code <base>/<目录名>}。
+ *
+ * <p><b>工具从胜者表直接构建</b>（{@link SkillToolFactory}），<b>不</b>把层目录再喂给库 Builder：
+ * Builder 内部按目录重读并 {@code uniqueByName}「先注册者胜」——六层按用户层在前喂进去，同名技能的工具描述与
+ * 调用都会落到<b>用户级</b>，与本类清单（后勝ち）、「项目 &gt; 用户」相反；递归重读还会把技能目录下嵌套的
+ * {@code SKILL.md} 一并装回。只读一次盘、清单与工具出自同一份胜者表，两边不再有分歧。
  *
  * <p><b>无技能则不注册工具</b>：六层全空时 {@code tool()} 返回 {@code null}，调用方据此跳过注册，
  * 避免空 {@code <available_skills>} 污染上下文。目录不存在的层静默跳过；某层加载抛错只跳过该层。纯本地 IO。
@@ -97,24 +102,26 @@ public final class SkillCatalog {
      */
     static Loaded load(Path projectRoot, Path homeDir) {
         // 顺序即优先级（LinkedHashMap.put 后勝ち去重）：用户兼容 → 用户自有 → 项目兼容 → 项目自有。
-        LinkedHashMap<String, SkillInfo> byName = new LinkedHashMap<>();
+        LinkedHashMap<String, Winner> byName = new LinkedHashMap<>();
         // 块标量修复记录：与 byName 同序覆盖（镜像两侧同写法时后层覆盖前层，保持一致）。
         LinkedHashMap<String, String> fixes = new LinkedHashMap<>();
-        // 只把「确有技能」的层喂给 Builder（build() 要求至少一个技能，且避免加空目录）。
-        List<Path> contributed = new ArrayList<>();
         for (Layer layer : layers(projectRoot, homeDir)) {
-            if (collect(loadDirectory(layer.dir()), layer.source(), byName, fixes)) {
-                contributed.add(layer.dir());
-            }
+            collect(loadDirectory(layer.dir()), layer.source(), byName, fixes);
         }
 
-        List<SkillInfo> infos = List.copyOf(byName.values());
-        if (infos.isEmpty()) {
+        List<Winner> winners = List.copyOf(byName.values());
+        if (winners.isEmpty()) {
             return new Loaded(List.of(), null, Map.of());   // 无技能：不注册工具
         }
-        SkillsTool.Builder builder = SkillsTool.builder();
-        contributed.forEach(dir -> builder.addSkillsDirectory(dir.toString()));
-        return new Loaded(infos, builder.build(), Map.copyOf(fixes));
+        List<SkillInfo> infos = winners.stream().map(Winner::info).toList();
+        // 工具只认胜者表：不走 Builder——它按目录重读，重名时「先注册者胜」会把工具路由到用户级（与清单矛盾），
+        // 且递归会把技能目录下嵌套的 SKILL.md 一并装回。见 SkillToolFactory 类注释。
+        ToolCallback tool = SkillToolFactory.build(winners.stream().map(Winner::skill).toList());
+        return new Loaded(infos, tool, Map.copyOf(fixes));
+    }
+
+    /** 同名去重后的胜者：UI 清单用的 {@link SkillInfo} + 构建工具用的库 {@code Skill}（要它的 basePath 与正文）。 */
+    private record Winner(SkillInfo info, SkillsTool.Skill skill) {
     }
 
     /** 按优先级排出六层；projectRoot/homeDir 为 null 的整块跳过。 */
@@ -134,16 +141,15 @@ public final class SkillCatalog {
     }
 
     /**
-     * 把一层加载出的技能按 name 汇入 map（后者覆盖同名）。返回该层是否贡献了至少一个技能。
+     * 把一层加载出的技能按 name 汇入 map（后者覆盖同名）。
      *
      * <p>块标量修复：库把 {@code description: >} 解析成裸指示符——检测到即重读 SKILL.md 折叠出
      * 真实描述（见 {@link SkillFrontmatterRepair}），清单用修复值、修复记录汇入 {@code fixes}
      * 供代理修模型侧工具描述；健康技能则从 fixes 摘除（同名的后层健康版本覆盖前层损坏版本时，
      * 工具描述里已无损坏块，残留修复记录反而不必要）。
      */
-    private static boolean collect(List<SkillsTool.Skill> layer, String source,
-                                   LinkedHashMap<String, SkillInfo> out, LinkedHashMap<String, String> fixes) {
-        boolean any = false;
+    private static void collect(List<SkillsTool.Skill> layer, String source,
+                                LinkedHashMap<String, Winner> out, LinkedHashMap<String, String> fixes) {
         for (SkillsTool.Skill sk : layer) {
             Object d = sk.frontMatter() == null ? null : sk.frontMatter().get("description");
             String description = d == null ? "" : d.toString();
@@ -156,10 +162,8 @@ public final class SkillCatalog {
             } else {
                 fixes.remove(sk.name());
             }
-            out.put(sk.name(), new SkillInfo(sk.name(), description, source));
-            any = true;
+            out.put(sk.name(), new Winner(new SkillInfo(sk.name(), description, source), sk));
         }
-        return any;
     }
 
     /** 文件系统层：目录存在才遍历（{@code <dir>/<名>/SKILL.md}）。 */

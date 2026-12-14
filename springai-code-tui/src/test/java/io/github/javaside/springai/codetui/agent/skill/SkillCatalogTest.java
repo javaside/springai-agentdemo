@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,6 +71,16 @@ class SkillCatalogTest {
         SkillInfo git = find(loaded.skills(), "git-commit-message");
         assertEquals("项目", git.source(), "项目级应覆盖用户级");
         assertEquals("项目自定义规范。", git.description());
+
+        // 工具侧必须与清单同一个胜者：库 uniqueByName 是「先注册者胜」，整层目录按用户层在前喂给 Builder 时，
+        // 描述与调用都路由到用户级——与「项目 > 用户」相反。
+        String desc = loaded.tool().getToolDefinition().description();
+        assertTrue(desc.contains("<description>项目自定义规范。</description>"), "工具描述应是项目级那份");
+        assertFalse(desc.contains("用户级默认规范"), "工具描述不应残留用户级那份");
+        String body = decode(loaded.tool().call("{\"command\":\"git-commit-message\"}"));
+        assertTrue(body.contains(root.resolve(SkillCatalog.DIR_NAME).resolve("git-commit-message").toString()),
+                "调用应路由到项目级技能目录");
+        assertFalse(body.contains(homeDir.resolve(SkillCatalog.DIR_NAME).toString()), "不应路由到用户级目录");
     }
 
     /** 用户级兼容目录（skills CLI 常见落点）：~/.claude/skills 与 ~/.agents/skills 都应被加载并标来源。 */
@@ -233,5 +244,10 @@ class SkillCatalogTest {
         Optional<SkillInfo> hit = skills.stream().filter(s -> s.name().equals(name)).findFirst();
         assertTrue(hit.isPresent(), "应包含技能: " + name);
         return hit.get();
+    }
+
+    /** ToolCallback.call 对返回 String 的工具返回 JSON 字符串字面量，解回原文再断言。 */
+    private static String decode(String toolResult) {
+        return tools.jackson.databind.json.JsonMapper.builder().build().readValue(toolResult, String.class);
     }
 }
