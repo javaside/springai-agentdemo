@@ -29,6 +29,7 @@ import io.github.javaside.springai.codetui.agent.permission.PermissionRule;
 import io.github.javaside.springai.codetui.agent.permission.RuleScope;
 import io.github.javaside.springai.codetui.agent.session.SessionCatalog;
 import io.github.javaside.springai.codetui.agent.skill.SkillInfo;
+import io.github.javaside.springai.codetui.agent.skill.SkillToggleResult;
 import io.github.javaside.springai.codetui.agent.subagent.AgentInfo;
 import io.github.javaside.springai.codetui.agent.background.BackgroundNotifier;
 import io.github.javaside.springai.codetui.agent.media.ArtifactSource;
@@ -163,6 +164,9 @@ public final class CodeTuiView extends InlineApp {
     private static final int TODO_LEAD = 2;      // 窗口锚点（首条未完成项）上方保留几行已完成上下文
     private static final int SUBTASK_CAP = 6;    // 任务面板（子 agent 状态）最多显示几条
     private static final int SKILL_PICKER_CAP = 10; // 技能选择器可见行上限；避免大量技能撑高 InlineDisplay、触发终端反复重排
+    /** /skills 面板与 /reload 共用的空清单教学提示：技能空值得教怎么加 SKILL.md（子 agent 空仅桩路径可达，不教）。 */
+    private static final String SKILLS_EMPTY_HINT =
+            "当前没有可用技能。可在 .codetui/skills/、.claude/skills/ 或 .agents/skills/（用户或项目级）下 <名字>/SKILL.md 添加后用 /reload 重新加载生效。";
     private static final int SESSIONS_PICKER_CAP = 10; // /resume 会话面板可见行上限，理由同 SKILL_PICKER_CAP：
     // 会话目录只增不减（本机常态 190+），不封顶时面板高度必超终端——Esc 关闭后输入框整段消失的
     // 事故在 /model 面板（MODEL_PICKER_CAP）原样发生过，会话面板实现时漏了同款防御
@@ -327,6 +331,7 @@ public final class CodeTuiView extends InlineApp {
     private boolean editingBudget;                                   // 预算数值输入子模式
     private final TextAreaState budgetInput = new TextAreaState();   // 预算数值缓冲
     private boolean pickingSkill;                                    // /skill 选择器是否激活
+    private boolean managingSkills;                                  // /skills 管理面板（启停）是否激活——与 pickingSkill 是两个面板
     private boolean pickingMcp;                                      // /mcp 管理面板是否激活
     private boolean mcpExpanded;                                     // Tab 展开选中项工具清单
     private boolean pickingPerms;                                    // /permissions 规则面板是否激活
@@ -417,9 +422,9 @@ public final class CodeTuiView extends InlineApp {
             new SlashCommand("/clear",   "清空上下文，开新会话"),
             new SlashCommand("/context", "查看上下文用量（事件数 / token）"),
             // /skill 必须排在 /skills 之前：二者中 /skill 是 /skills 的前缀，补全菜单默认高亮首个匹配；
-            // 若 /skills 在前，输入 "/skill" 回车会误选到 /skills（只读清单）而进不了选择器。
+            // 若 /skills 在前，输入 "/skill" 回车会误选到 /skills（管理面板）而进不了选择器。
             new SlashCommand("/skill",   "为本条消息指定技能"),
-            new SlashCommand("/skills",  "查看可用技能（模型按需自动调用）"),
+            new SlashCommand("/skills",  "管理技能：启用/禁用（禁用的技能模型不可见）"),
             new SlashCommand("/agents",  "列出可用子 agent（内置 + 自定义，含来源层）"),
             new SlashCommand("/reload",  "重扫技能 / 子 agent 目录与 MCP 配置（SKILL.md / agents/*.md / mcp.json 生效）"),
             new SlashCommand("/mcp",     "管理 MCP 服务器（启停 / r 重载配置）"),
@@ -700,6 +705,7 @@ public final class CodeTuiView extends InlineApp {
                 scope(pickingModel && !configuringThinking, modelPickerChildren()),   // /model 选择器面板
                 scope(configuringThinking, thinkingSettingsChildren()),   // /model 二级思考设置面板
                 scope(pickingSkill, skillPickerChildren()),         // /skill 选择器面板
+                scope(managingSkills, skillsManagerChildren()),    // /skills 管理面板（启停）
                 scope(pickingMcp, mcpPickerChildren()),             // /mcp 管理面板
                 scope(pickingPerms, permsPanelChildren()),          // /permissions 规则面板（可删）
                 scope(pickingTasks, tasksPanelChildren()),          // /tasks 后台任务面板（可展开结果 / 终止）
@@ -2166,6 +2172,7 @@ public final class CodeTuiView extends InlineApp {
         if (configuringThinking) return onThinkingSettingsKey(k);   // 二级设置优先于模型列表
         if (pickingModel) return onModelPickerKey(k);   // 选择器激活：按键全部交给它，屏蔽文本编辑
         if (pickingSkill) return onSkillPickerKey(k);   // 技能选择器同理
+        if (managingSkills) return onSkillsManagerKey(k);   // 技能管理面板同理
         if (pickingMcp) return onMcpPickerKey(k);       // MCP 管理面板同理
         if (pickingPerms) return onPermsPanelKey(k);    // 权限规则面板同理
         if (pickingTasks) return onTasksPanelKey(k);    // 后台任务面板同理
@@ -2728,9 +2735,9 @@ public final class CodeTuiView extends InlineApp {
             ctxUsage.report();
             return;
         }
-        if (cmd.equals("/skills")) {           // 只读清单：任何时刻都可查，不打断
+        if (cmd.equals("/skills")) {           // 技能管理面板：启停，任何时刻可开（切换只是快照替换 + 小文件写入）
             clearInput();
-            printSkills();
+            openSkillsManager();
             return;
         }
         if (cmd.equals("/agents")) {           // 只读清单：任何时刻都可查，不打断（同 /skills，无前缀冲突）
@@ -2868,6 +2875,13 @@ public final class CodeTuiView extends InlineApp {
         clearInput();
         String skill = pendingSkill;                 // 一次性：本条消息取走挂载
         pendingSkill = null;
+        String mounted = skill;                      // lambda 里要读它，而 skill 下面会被置空
+        if (mounted != null && onSubmit.skills().stream().anyMatch(s -> s.name().equals(mounted) && !s.enabled())) {
+            // 挂载后、发送前被禁用：本条不挂载、照常发送。不守的话 agent 侧会静默跳过注入，用户看着 🎯 标签却没生效。
+            // 必须现查清单（不能缓存打开面板时的判断）：用户可能禁用后又启用。
+            state.setNotice("技能 " + mounted + " 已禁用，本条消息未挂载它（/skills 可启用）");
+            skill = null;
+        }
         // 用户真实提交了一条消息（入队与立即提交都算）：重置自动回合刹车。刹车防的是「人不在电脑前时
         // 自动回合无限套娃」，人一开口就说明这个前提不成立了。必须挂在提交上而不是每次按键——
         // 挂按键则用户随手一个方向键就把刹车松开，等于没有刹车。
@@ -3617,18 +3631,27 @@ public final class CodeTuiView extends InlineApp {
     }
 
     // ── /skill 技能选择器 ───────────────────────────────────────────────
-    /** 打开技能选择器；无技能则提示不弹。默认高亮第一项。 */
+    /** 只列启用项：禁用的技能模型看不到、也挂不上（要挂先去 /skills 启用）。每次现取，面板开着时清单变了也跟着变。 */
+    private List<SkillInfo> enabledSkills() {
+        return onSubmit.skills().stream().filter(SkillInfo::enabled).toList();
+    }
+
+    /** 打开技能选择器；无启用技能则提示不弹（区分「真没有」与「全禁用了」）。默认高亮第一项。 */
     private void openSkillPicker() {
-        List<SkillInfo> list = onSubmit.skills();
-        if (list.isEmpty()) { state.setNotice("当前没有可用技能"); return; }
+        if (enabledSkills().isEmpty()) {
+            state.setNotice(onSubmit.skills().isEmpty() ? "当前没有可用技能" : "当前没有可用技能（已全部禁用，/skills 可启用）");
+            return;
+        }
         pickIndex = 0;   // 挂载是一次性的，不像 /model 那样回定位到「当前项」
         pickingSkill = true;
     }
 
     /** 技能选择器按键：↑↓/kj 移动、数字快选、Enter 挂载、Esc 取消。始终 HANDLED。 */
     private EventResult onSkillPickerKey(KeyEvent k) {
-        List<SkillInfo> list = onSubmit.skills();
+        List<SkillInfo> list = enabledSkills();
         int n = list.size();
+        if (n == 0) { pickingSkill = false; return EventResult.HANDLED; }
+        pickIndex = clampIndex(pickIndex, n);
         if (k.isCancel()) { pickingSkill = false; return EventResult.HANDLED; }
         if (k.code() == KeyCode.UP || k.isChar('k'))   { pickIndex = (pickIndex - 1 + n) % n; return EventResult.HANDLED; }
         if (k.code() == KeyCode.DOWN || k.isChar('j')) { pickIndex = (pickIndex + 1) % n;     return EventResult.HANDLED; }
@@ -3652,7 +3675,7 @@ public final class CodeTuiView extends InlineApp {
      * 面板高度稳定；高亮移出窗口时才平移内容，仍可遍历并选择全部技能。
      */
     private Element[] skillPickerChildren() {
-        List<SkillInfo> list = onSubmit.skills();
+        List<SkillInfo> list = enabledSkills();
         if (list.isEmpty()) return new Element[0];
         int sel = clampIndex(pickIndex, list.size());
         int visible = Math.min(SKILL_PICKER_CAP, list.size());
@@ -3680,6 +3703,81 @@ public final class CodeTuiView extends InlineApp {
     private Element skillTag() {
         return text("  🎯 " + pendingSkill + "   （发送时自动加载 · Esc 移除）").style(PICK_TITLE);
     }
+
+    // ── /skills 技能管理面板（启停） ─────────────────────────────────────
+    /**
+     * 打开技能管理面板；无技能则打教学提示不弹（技能空值得教怎么加 SKILL.md）。
+     *
+     * <p><b>刻意无忙碌闸门</b>（与 {@code /mcp} 不同）：切换 = 同步全量重扫 + volatile 快照替换 + 一个小文件写入，
+     * 不摘连接、不碰在飞调用——回合中禁用，模型下一次请求即看到新清单，若它恰在这之间调了刚禁用的技能，
+     * 拿到的是代理的指路提示。{@code /reload} 本就是同步全扫，口径一致。
+     */
+    private void openSkillsManager() {
+        List<SkillInfo> list = onSubmit.skills();
+        if (list.isEmpty()) { state.pushInfo(SKILLS_EMPTY_HINT); return; }
+        pickIndex = 0;
+        managingSkills = true;
+    }
+
+    /** 面板按键：↑↓/kj 移动、数字快选、Enter/空格 切换当前行、Esc 关闭。始终 HANDLED。 */
+    private EventResult onSkillsManagerKey(KeyEvent k) {
+        List<SkillInfo> list = onSubmit.skills();
+        int n = list.size();
+        if (n == 0) { managingSkills = false; return EventResult.HANDLED; }
+        pickIndex = clampIndex(pickIndex, n);   // 清单可能在两次按键之间变短（/reload、后台新增）
+        if (k.isCancel()) { managingSkills = false; return EventResult.HANDLED; }
+        if (k.code() == KeyCode.UP || k.isChar('k'))   { pickIndex = (pickIndex - 1 + n) % n; return EventResult.HANDLED; }
+        if (k.code() == KeyCode.DOWN || k.isChar('j')) { pickIndex = (pickIndex + 1) % n;     return EventResult.HANDLED; }
+        for (int i = 0; i < n && i < 9; i++) {
+            if (k.isChar((char) ('1' + i))) { pickIndex = i; return EventResult.HANDLED; }
+        }
+        if (k.code() == KeyCode.ENTER || k.isChar('\r') || k.isChar('\n') || k.isChar(' ')) {
+            toggleSkill(list.get(pickIndex));
+            return EventResult.HANDLED;
+        }
+        return EventResult.HANDLED;
+    }
+
+    /** 切换一项：成功靠行内 ✓/○ 即时翻转反馈，只有「没应用」与「没落盘」才打 notice（同 /mcp）。 */
+    private void toggleSkill(SkillInfo s) {
+        boolean target = !s.enabled();
+        SkillToggleResult r = onSubmit.setSkillEnabled(s.name(), target);
+        if (!r.applied()) {
+            state.setNotice("技能 " + s.name() + " 不在当前清单中，未变更");
+        } else if (!r.persisted()) {
+            state.setNotice((target ? "已启用 " : "已禁用 ") + s.name() + "（仅本次运行，写回 skills.json 失败）");
+        }
+    }
+
+    /** 技能管理面板：标题 + 以高亮项为中心的固定窗口（理由同 skillPickerChildren）。 */
+    private Element[] skillsManagerChildren() {
+        List<SkillInfo> list = onSubmit.skills();
+        if (list.isEmpty()) return new Element[0];   // scope 每次 render eager 求值：首行判空
+        int sel = clampIndex(pickIndex, list.size());
+        int visible = Math.min(SKILL_PICKER_CAP, list.size());
+        int from = Math.max(0, Math.min(sel - visible / 2, list.size() - visible));
+        int to = from + visible;
+        List<Element> els = new ArrayList<>();
+        els.add(text("  技能管理（↑↓ 选择 · Enter/空格 启用/禁用 · Esc 关闭）").style(PICK_TITLE));
+        for (int i = from; i < to; i++) {
+            SkillInfo s = list.get(i);
+            boolean selected = i == sel;
+            String marker = selected ? "❯ " : "  ";
+            els.add(text("  " + marker + (s.enabled() ? "✓" : "○") + " " + (i + 1) + ". " + s.name()
+                            + "  [" + s.source() + "]   " + s.description())
+                    .style(selected ? PICK_SEL : (s.enabled() ? PICK_ITEM : DIM)));
+        }
+        if (list.size() > visible) {
+            long disabledCount = list.stream().filter(s -> !s.enabled()).count();
+            els.add(text("  显示 " + (from + 1) + "-" + to + " / 共 " + list.size() + " 个技能（" + disabledCount + " 个已禁用）")
+                    .style(DIM));
+        }
+        return els.toArray(new Element[0]);
+    }
+
+    // 测试钩子
+    boolean managingSkillsForTest() { return managingSkills; }
+    Element[] skillsManagerChildrenForTest() { return skillsManagerChildren(); }
 
     // ── /mcp MCP 管理面板 ───────────────────────────────────────────────
     /** 打开 MCP 面板；无 server 声明则提示不弹。 */
@@ -4937,8 +5035,10 @@ public final class CodeTuiView extends InlineApp {
      * （运行中增删 SKILL.md、agents/*.md、改 mcp.json 即时生效，无需重启）。 */
     private void reloadSkills() {
         onSubmit.reloadSkills();
-        int n = onSubmit.skills().size();
-        state.pushInfo("↻ 已重新扫描技能目录：当前 " + n + " 个技能");
+        List<SkillInfo> all = onSubmit.skills();
+        long disabledCount = all.stream().filter(s -> !s.enabled()).count();
+        state.pushInfo("↻ 已重新扫描技能目录：当前 " + all.size() + " 个技能"
+                + (disabledCount > 0 ? "（" + disabledCount + " 个已禁用）" : ""));
         printSkills();
         // 子 agent 摘要固定排在技能行后（同一次 /reload 的输出保序由这里顺序输出保证；
         // headless -p 无 /reload 入口，不走此方法）。空串 = 未装配协调者（测试桩路径），静默跳过。
@@ -4979,16 +5079,19 @@ public final class CodeTuiView extends InlineApp {
         t.start();
     }
 
-    /** /skills：把可用技能清单（名字 · 来源层 · 描述）打进 scrollback（灰色信息行）。 */
+    /**
+     * 把技能清单（名字 · 来源层 · 描述）打进 scrollback（灰色信息行）——{@code /reload} 的输出；
+     * 交互式启停在 {@link #openSkillsManager} 面板。禁用项用 ○ 并标「已禁用」，让人一眼看出哪些没在生效。
+     */
     private void printSkills() {
         List<SkillInfo> list = onSubmit.skills();
         if (list.isEmpty()) {
-            state.pushInfo("当前没有可用技能。可在 .codetui/skills/、.claude/skills/ 或 .agents/skills/（用户或项目级）下 <名字>/SKILL.md 添加后用 /reload 重新加载生效。");
+            state.pushInfo(SKILLS_EMPTY_HINT);
             return;
         }
-        state.pushInfo("可用技能（模型会按需自动调用）：");
+        state.pushInfo("可用技能（模型会按需自动调用；○ 为已禁用，/skills 可启停）：");
         for (SkillInfo s : list) {
-            state.pushInfo("  • " + s.name() + "  [" + s.source() + "]");
+            state.pushInfo((s.enabled() ? "  • " : "  ○ ") + s.name() + "  [" + s.source() + "]" + (s.enabled() ? "" : "  已禁用"));
             state.pushInfo("      " + s.description());
         }
     }
@@ -5451,6 +5554,7 @@ public final class CodeTuiView extends InlineApp {
                     : notice + " · Esc 取消").style(THINK);
         }
         if (pickingSkill) return text("↑↓/kj 选择 · 1-9 快选 · Enter 挂载 · Esc 取消").style(THINK);
+        if (managingSkills) return text("↑↓/kj 选择 · Enter/空格 启用/禁用 · Esc 关闭").style(THINK);
         if (slashMenuActive()) return text("↑↓ 选择 · Tab 补全 · Enter 运行 · Esc 关闭").style(THINK);
         if (state.isCompacting()) return richText(statusBar.compacting(state.compactElapsedNanos(), animTick));   // 压缩指示器优先于普通思考/工具状态
         // 已挂载技能不再占状态栏——改由输入框正上方的技能标签（skillTag）常驻显示，见 render()。
