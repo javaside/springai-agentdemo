@@ -3770,6 +3770,7 @@ public final class CodeTuiView extends InlineApp {
 
     /** 技能管理面板：标题 + 以高亮项为中心的固定窗口（理由同 skillPickerChildren）。 */
     private Element[] skillsManagerChildren() {
+        if (!managingSkills) return new Element[0];   // scope 第二参每次 render eager 求值：面板没开就别建行元素
         List<SkillInfo> list = onSubmit.skills();
         if (list.isEmpty()) return new Element[0];   // scope 每次 render eager 求值：首行判空
         int sel = clampIndex(pickIndex, list.size());

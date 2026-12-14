@@ -19,8 +19,9 @@ import java.util.stream.Collectors;
 /**
  * ReloadableSkillTool —— 名为 {@code Skill} 的<b>稳定代理</b> {@link ToolCallback}，支持运行期热加载与启用 / 禁用。
  *
- * <p><b>为何是代理</b>：{@link SkillCatalog} 构建出的 {@code SkillsTool} 把「可用技能列表」快照进
- * 工具描述（{@code <available_skills>…</available_skills>}）与可执行的技能 map——都是 <b>build 时</b>固定的。
+ * <p><b>为何是代理</b>：{@link SkillToolFactory} 按 {@link SkillCatalog} 的胜者表构建的 {@code Skill} 工具把
+ * 「可用技能列表」快照进工具描述（{@code <available_skills>…</available_skills>}）与可执行的技能 map——都是
+ * <b>build 时</b>固定的。
  * 而 {@code SkillsTool} 一旦经 {@code .defaultTools(...)} 烘焙进 {@link org.springframework.ai.chat.client.ChatClient}
  * 便无法再增删。若想「运行中新增 {@code SKILL.md} 不重启也能被模型看到」，只能靠一个<b>实例恒定、内部可换</b>的代理：
  * <ul>
@@ -30,7 +31,7 @@ import java.util.stream.Collectors;
  *       {@link #reload()} 后下一次请求模型即看到最新技能——无需重建任何 ChatClient。</li>
  * </ul>
  *
- * <p><b>始终注册（支持从零）</b>：即便启动时零技能，本代理也会被注册（delegate 退化为 {@link #emptyDelegate} 的空
+ * <p><b>始终注册（支持从零）</b>：即便启动时零技能，本代理也会被注册（delegate 退化为 {@code emptyDelegate} 的空
  * {@code Skill} 工具），这样 {@code /reload} 才能把「第一个新增技能」热加载出来。代价是空技能时上下文里多一个
  * {@code <available_skills>} 为空的 {@code Skill} 工具——很轻微，换来的是从零起步也能热加载。
  * 这与 {@link SkillCatalog}「零技能不注册工具」的取舍不同：那是给一次性装配用的，本代理是给可重载场景用的。
@@ -108,17 +109,17 @@ public final class ReloadableSkillTool implements ToolCallback {
      * 启用 / 禁用一个技能：改 store → 重扫 → 落盘，三步都同步完成，模型下一次请求即看到新清单。
      *
      * @return 名字不在当前清单 → {@code (false, false)} 且 store 不动；否则 {@code applied=true}，
-     *         {@code persisted=false} 表示仅本次运行生效（写回失败）
+     *         {@code persisted} 如实反映本次落盘结果（false 表示仅本次运行生效）。
+     *         <b>同态切换也落盘</b>：上次写失败后内存态已是目标态，不重试就会把「没记下」误报成「已持久化」。
      */
     public SkillToggleResult setDisabled(String name, boolean disabled) {
         if (snapshot.infos().stream().noneMatch(s -> s.name().equals(name))) {
             return new SkillToggleResult(false, false);
         }
-        boolean changed = enablement.setDisabled(name, disabled);
-        if (changed) {
+        if (enablement.setDisabled(name, disabled)) {
             reload();
         }
-        return new SkillToggleResult(true, !changed || enablement.save());
+        return new SkillToggleResult(true, enablement.save());
     }
 
     /** 该技能当前是否被禁用（只认当前清单内的名字）。供手动 {@code /skill} 注入前的守卫使用。 */
@@ -168,21 +169,23 @@ public final class ReloadableSkillTool implements ToolCallback {
 
     @Override
     public String call(String toolInput) {
-        return intercept(toolInput, () -> snapshot.delegate().call(toolInput));
+        Snapshot current = snapshot;   // 只读一次：禁用集与 delegate 必须出自同一代（中间可能被 UI 线程 reload 换掉）
+        return intercept(current, toolInput, () -> current.delegate().call(toolInput));
     }
 
     @Override
     public String call(String toolInput, ToolContext toolContext) {
-        return intercept(toolInput, () -> snapshot.delegate().call(toolInput, toolContext));
+        Snapshot current = snapshot;
+        return intercept(current, toolInput, () -> current.delegate().call(toolInput, toolContext));
     }
 
     /**
      * 对刚被禁用、但模型本次请求的描述里还有（或凭旧会话记忆去调）的技能给一句指路提示，不让它反复重试；
      * 其余一律转发 delegate。入参不是合法 {@code {"command":…}} 时也转发——怎么报错由 delegate 决定，保持库的原行为。
      */
-    private String intercept(String toolInput, Supplier<String> forward) {
+    private static String intercept(Snapshot current, String toolInput, Supplier<String> forward) {
         String name = commandOf(toolInput);
-        if (name != null && snapshot.disabled().contains(name)) {
+        if (name != null && current.disabled().contains(name)) {
             return "技能 " + name + " 已被用户禁用（/skills 面板可启用），不要重试，按无此技能处理。";
         }
         return forward.get();

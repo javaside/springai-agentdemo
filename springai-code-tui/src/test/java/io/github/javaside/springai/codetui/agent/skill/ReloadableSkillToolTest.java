@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -193,6 +194,55 @@ class ReloadableSkillToolTest {
         assertTrue(r.applied()); assertTrue(r.persisted());
     }
 
+    /** 同态再切要重试落盘：上次写失败后，再切一次应把文件补上并如实报告，而不是误报「已持久化」。 */
+    @Test
+    void sameState_retriesSaveAfterEarlierFailure(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        Path file = SkillEnablementStore.fileFor(root);
+        Files.createDirectories(file);                       // 先把目标路径占成非空目录 → 首次落盘必失败
+        Files.writeString(file.resolve("occupant"), "x");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
+        assertFalse(tool.setDisabled("api-review", true).persisted(), "前置：首次落盘失败，仅本次运行生效");
+        Files.delete(file.resolve("occupant"));
+        Files.delete(file);                                   // 障碍移除
+
+        SkillToggleResult r = tool.setDisabled("api-review", true);   // 同态再切
+
+        assertTrue(r.applied());
+        assertTrue(r.persisted(), "同态切换应重试落盘并如实报告");
+        assertTrue(Files.isRegularFile(file), "文件应已补上");
+        assertEquals(Set.of("api-review"), SkillEnablementStore.load(root).disabled(), "补上的应是当前完整禁用集");
+    }
+
+    /**
+     * 块标量修复 × 禁用：被禁用的恰是描述损坏（{@code description: >}）的技能时，修复表里有它的条目而工具描述里
+     * 没有它的块——修复只替换命中的块，不得报错、不得伤及其它技能的块。钉住「按名修复」与「按名摘除」正交。
+     */
+    @Test
+    void disabledFoldedSkill_leavesOtherBlocksIntact(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeRawSkill(homeDir, "hyperframes", """
+                ---
+                name: hyperframes
+                description: >
+                  Mandatory entry point: read this first.
+                ---
+
+                正文。
+                """);
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+
+        tool.setDisabled("hyperframes", true);
+
+        String desc = tool.getToolDefinition().description();
+        assertFalse(desc.contains("<name>hyperframes</name>"), "禁用项不得出现在描述里");
+        assertTrue(desc.contains("<name>api-review</name>"), "健康技能的块不受影响");
+        assertFalse(desc.contains("<description>>"), "不得残留裸块标量指示符");
+        SkillInfo hf = tool.skills().stream().filter(s -> s.name().equals("hyperframes")).findFirst().orElseThrow();
+        assertFalse(hf.enabled());
+        assertEquals("Mandatory entry point: read this first.", hf.description(), "清单侧的折叠描述照旧修复");
+    }
+
     /**
      * 全部禁用：代理仍在、名恒为 Skill，描述为空清单；调用提示区分「全部禁用」与「目录为空」。
      * 点名调某个禁用技能走代理拦截（按名指路），名字不在清单里才落到空 delegate 的「已全部禁用」提示。
@@ -240,15 +290,18 @@ class ReloadableSkillToolTest {
         assertTrue(tool.getToolDefinition().description().contains("<name>seam-craft</name>"), "新增技能照常可见");
     }
 
-    /** 生产构造 + 真实 store：禁用落盘，新实例（模拟重启）读到同一状态。（真实 ~ 下的技能可能混入，断言只看项目级那个。） */
+    /**
+     * store 落盘 → 新实例读到同一状态（模拟重启）。走包级 forTest 注入真实 store 与假 home，不碰真实 {@code ~}
+     * （生产构造只多一步 {@code SkillEnablementStore.load(projectRoot)} + 解析真实 home，均另有覆盖）。
+     */
     @Test
-    void productionConstructor_persistsAcrossInstances(@TempDir Path root) throws IOException {
+    void storeBacked_persistsAcrossInstances(@TempDir Path root, @TempDir Path homeDir) throws IOException {
         writeSkill(root, "persist-me", "验证落盘。");
-        ReloadableSkillTool first = new ReloadableSkillTool(root);
+        ReloadableSkillTool first = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
         assertTrue(first.setDisabled("persist-me", true).persisted());
         assertTrue(Files.isRegularFile(SkillEnablementStore.fileFor(root)), "应写入 <root>/.codetui/skills.json");
 
-        ReloadableSkillTool second = new ReloadableSkillTool(root);
+        ReloadableSkillTool second = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
 
         assertFalse(second.skills().stream().filter(s -> s.name().equals("persist-me")).findFirst().orElseThrow().enabled(),
                 "新实例应从 skills.json 读到禁用态");

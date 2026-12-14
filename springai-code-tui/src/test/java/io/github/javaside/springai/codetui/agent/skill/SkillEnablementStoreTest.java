@@ -1,5 +1,6 @@
 package io.github.javaside.springai.codetui.agent.skill;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -158,7 +159,10 @@ class SkillEnablementStoreTest {
             store.setDisabled("a", true);
             assertFalse(store.save(), "落盘失败必须如实返回 false");
             assertEquals(Set.of("a"), store.disabled(), "落盘失败时内存态仍生效（仅本次运行）");
-            assertTrue(appender.list.stream().anyMatch(e -> e.getFormattedMessage().contains("没能落盘")));
+            List<ILoggingEvent> failures = appender.list.stream()
+                    .filter(e -> e.getFormattedMessage().contains("没能落盘")).toList();
+            assertEquals(1, failures.size(), "应恰好一条「没能落盘」");
+            assertEquals(Level.WARN, failures.get(0).getLevel(), "落盘失败是 WARN——log.warn 降成 info 这里要红");
         } finally {
             detach(appender);
         }
@@ -179,6 +183,7 @@ class SkillEnablementStoreTest {
         try {
             assertTrue(SkillEnablementStore.load(root).disabled().isEmpty(), "非法配置应按全部启用处理");
             assertEquals(1, appender.list.size(), "应恰好一条 WARN");
+            assertEquals(Level.WARN, appender.list.get(0).getLevel(), "应为 WARN 级别——log.warn 降成 info 这里要红");
             assertTrue(appender.list.get(0).getFormattedMessage().contains("不是合法配置"),
                     "WARN 文案应说明「不是合法配置」，实际：" + appender.list.get(0).getFormattedMessage());
         } finally {

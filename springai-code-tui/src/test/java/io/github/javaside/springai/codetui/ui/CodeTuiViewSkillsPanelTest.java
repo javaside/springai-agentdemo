@@ -97,6 +97,20 @@ class CodeTuiViewSkillsPanelTest {
         assertTrue(screen.contains("Enter/空格 启用/禁用"), "标题应说明按键：" + screen);
     }
 
+    /** 面板没开时不建行元素：scope 第二参每次 render eager 求值，别为关着的面板白建十几个 Text。 */
+    @Test
+    void managerChildrenAreEmptyWhilePanelClosed() {
+        SkillsStub h = new SkillsStub();
+        h.skills = List.of(on("alpha"), off("beta"));
+        CodeTuiView v = view(new ConversationState(), h, new RecordingSink());
+
+        assertEquals(0, v.skillsManagerChildrenForTest().length, "面板未打开时不应构建行元素");
+
+        skills(v);
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));
+        assertEquals(0, v.skillsManagerChildrenForTest().length, "Esc 关闭后同样不应构建行元素");
+    }
+
     @Test
     void enterOnEnabledRowDisables() {
         SkillsStub h = new SkillsStub();
