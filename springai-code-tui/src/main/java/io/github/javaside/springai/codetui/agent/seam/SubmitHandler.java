@@ -10,6 +10,7 @@ import io.github.javaside.springai.codetui.agent.media.ModelCapabilities;
 import io.github.javaside.springai.codetui.agent.permission.PermissionMode;
 import io.github.javaside.springai.codetui.agent.permission.PermissionRule;
 import io.github.javaside.springai.codetui.agent.skill.SkillInfo;
+import io.github.javaside.springai.codetui.agent.skill.SkillToggleResult;
 import io.github.javaside.springai.codetui.agent.subagent.AgentInfo;
 import io.github.javaside.springai.codetui.agent.session.ContextStats;
 import io.github.javaside.springai.codetui.agent.thinking.ModelThinkingSettings;
@@ -103,8 +104,18 @@ public interface SubmitHandler {
     /** 当前会话上下文用量快照（/context）。默认空快照，便于回显桩/测试桩省略。 */
     default ContextStats contextStats() { return ContextStats.empty(); }
 
-    /** 当前可用技能清单（/skills 展示）。默认空，便于回显桩/测试桩省略。 */
+    /** 当前技能清单（/skills 面板 / /skill 选择器）。含禁用项（enabled=false），面板据此画 ✓/○。默认空，便于回显桩/测试桩省略。 */
     default List<SkillInfo> skills() { return List.of(); }
+
+    /**
+     * 启用 / 禁用一个技能（{@code /skills} 面板 Enter/空格）。默认 {@code (false, false)} = 未应用
+     * （回显桩/测试桩）；生产实现同步完成「改状态 → 重扫 → 落盘」，模型下一次请求即生效。
+     *
+     * @param name    技能名（frontmatter name）
+     * @param enabled 目标状态
+     * @return 是否已应用、是否已持久化（persisted=false 表示仅本次运行生效，调用方须提示）
+     */
+    default SkillToggleResult setSkillEnabled(String name, boolean enabled) { return new SkillToggleResult(false, false); }
 
     /** 重新扫描技能目录（/reload），使运行中新增/删除的技能生效。默认空实现，便于回显桩/测试桩省略。 */
     default void reloadSkills() { }

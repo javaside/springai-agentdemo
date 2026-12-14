@@ -57,6 +57,7 @@ import io.github.javaside.springai.codetui.agent.seam.AgentListener;
 import io.github.javaside.springai.codetui.agent.seam.SubmitHandler;
 import io.github.javaside.springai.codetui.agent.skill.ReloadableSkillTool;
 import io.github.javaside.springai.codetui.agent.skill.SkillInfo;
+import io.github.javaside.springai.codetui.agent.skill.SkillToggleResult;
 import io.github.javaside.springai.codetui.agent.session.ContextStats;
 import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
 import io.github.javaside.springai.codetui.agent.session.SessionEvents;
@@ -883,6 +884,11 @@ public final class CodingAgent implements SubmitHandler {
         if (skillName == null || skillTool == null) {
             return text;
         }
+        if (reloadableSkill != null && reloadableSkill.isDisabled(skillName)) {
+            // 挂载后、发送前被禁用：不注入、也不调工具——否则 delegate 回的「Skill not found」会被当成指令包进
+            // <skill_instruction>。用户侧的告知由 View 在取走挂载时打 notice（那里知道是哪条消息）。
+            return text;
+        }
         try {
             ToolContext ctx = new ToolContext(Map.of("turnId", turnId));
             String body = unwrapToolText(skillTool.call(toJsonCommand(skillName), ctx));
@@ -992,6 +998,15 @@ public final class CodingAgent implements SubmitHandler {
 
     @Override
     public List<SkillInfo> skills() { return reloadableSkill != null ? reloadableSkill.skills() : skills; }
+
+    /**
+     * 启用 / 禁用一个技能（{@code /skills} 面板）：委托可重载源，改状态、重扫、落盘一次完成，模型下一次请求即生效。
+     * 桩路径（无可重载源）如实返回 {@code (false, false)}，不改固定清单。
+     */
+    @Override
+    public SkillToggleResult setSkillEnabled(String name, boolean enabled) {
+        return reloadableSkill == null ? new SkillToggleResult(false, false) : reloadableSkill.setDisabled(name, !enabled);
+    }
 
     /**
      * {@code /reload}：重扫技能目录（用户级 + 项目级），使运行中新增/删除的技能对模型与 {@code /skills} 生效；

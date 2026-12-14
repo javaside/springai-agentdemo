@@ -1,19 +1,25 @@
 package io.github.javaside.springai.codetui.agent;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import io.github.javaside.springai.codetui.agent.skill.ReloadableSkillTool;
+import io.github.javaside.springai.codetui.agent.skill.SkillCatalog;
 import io.github.javaside.springai.codetui.agent.seam.StubListener;
 import io.github.javaside.springai.codetui.agent.tools.ToolEventCallback;
 
@@ -99,5 +105,23 @@ class CodingAgentSkillInjectTest {
 
         assertTrue(listener.toolStarts.isEmpty(), "skillTool 为 null 时不调用、不崩");
         assertFalse(listener.userMessage == null, "用户消息仍应被记录");
+    }
+
+    /** 挂载的技能在发送前被禁用：不注入、不调工具（否则「Skill not found」会被包进 <skill_instruction>）。 */
+    @Test
+    void disabledSkill_isNotInjectedAndToolNotCalled(@TempDir Path root, @TempDir Path userDir) throws Exception {
+        Path dir = root.resolve(SkillCatalog.DIR_NAME).resolve("api-review");
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("SKILL.md"), "---\nname: api-review\ndescription: 审查。\n---\n正文。");
+        ReloadableSkillTool reloadable = ReloadableSkillTool.forTest(root, userDir);
+        reloadable.setDisabled("api-review", true);
+        RecordingListener listener = new RecordingListener();
+        ToolCallback decorated = new ToolEventCallback(reloadable, listener);
+        CodingAgent agent = new CodingAgent(null, Map.of(), listener, "s", new AtomicLong(),
+                null, null, null, List.of(), decorated, null, reloadable);
+
+        agent.submit("消息", "api-review");
+
+        assertTrue(listener.toolStarts.isEmpty(), "已禁用的技能不应调用 Skill 工具");
     }
 }
