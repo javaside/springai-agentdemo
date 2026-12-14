@@ -914,8 +914,9 @@ delegate 的技能表里也没有它（模型侧零残留，上下文随之下�
 代理 `call` 另有一道拦截：名字在当前禁用集里就返回「已被用户禁用，不要重试」——只为「回合中途被禁用
 （本次请求的描述里还有它）」与「`-c` 恢复的旧会话里模型凭记忆去调」兜底；入参解析失败原样转发 delegate。
 `CodingAgent.injectSkill` 发送前守卫 `isDisabled`：已禁用则不注入、**也不调工具**（否则 delegate 回的
-「Skill not found」会被包进 `<skill_instruction>`）；View 侧在取走 `pendingSkill` 时现查清单打 notice
-（不能缓存打开面板时的判断——用户可能禁用后又启用）。切换**同步**跑在 UI 线程（`/reload` 本就是同步全扫），
+「Skill not found」会被包进 `<skill_instruction>`）；View 侧 `guardDisabledSkill` 在取走挂载时现查清单打 notice
+（普通发送 / `/queue` / 出队三处共用；不能缓存打开面板时的判断——用户可能禁用后又启用，挂载刻意不随禁用而丢，
+但 🎯 标签会改口「已禁用，发送时不会加载」）。切换**同步**跑在 UI 线程（`/reload` 本就是同步全扫），
 **无忙碌闸门**（不摘连接不碰在飞调用）；`/reload` 重扫不复活禁用项（loader 每次从 store 现取）。
 `reloadableSkill` 进了 `decoratedList`，**子 agent 与主 agent 共用同一实例**，启停对两边同时生效。
 

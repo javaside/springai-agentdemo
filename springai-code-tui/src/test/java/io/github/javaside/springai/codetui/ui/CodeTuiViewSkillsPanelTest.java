@@ -32,8 +32,9 @@ class CodeTuiViewSkillsPanelTest {
         boolean persist = true;
         boolean apply = true;
         String lastSkill;
+        String lastText;
         @Override public reactor.core.Disposable submit(String text) { return null; }
-        @Override public reactor.core.Disposable submit(String text, String skillName) { lastSkill = skillName; return null; }
+        @Override public reactor.core.Disposable submit(String text, String skillName) { lastText = text; lastSkill = skillName; return null; }
         @Override public List<SkillInfo> skills() { return skills; }
         @Override public SkillToggleResult setSkillEnabled(String name, boolean enabled) {
             toggled.add(name + "=" + enabled);
@@ -261,6 +262,80 @@ class CodeTuiViewSkillsPanelTest {
         enter(v);
 
         assertEquals(List.of("a=false"), h.toggled, "越界下标应被夹到最后一个有效项");
+    }
+
+    /**
+     * 禁用的正好是已挂载的技能：挂载<b>保留</b>（用户可能再启用，发送时现查），但 🎯 标签得说实话——
+     * 不再承诺「发送时自动加载」；再启用后标签恢复原文。
+     */
+    @Test
+    void disablingMountedSkill_tagTellsTheTruthButKeepsMount() {
+        SkillsStub h = new SkillsStub();
+        h.skills = List.of(on("alpha"));
+        CodeTuiView v = view(new ConversationState(), h, new RecordingSink());
+
+        type(v, "/skill");
+        enter(v);
+        enter(v);                                              // 挂载 alpha
+        assertTrue(ViewScreen.of(v).contains("发送时自动加载"), "前置：启用态标签");
+        skills(v);
+        enter(v);                                              // 禁用 alpha
+
+        assertEquals("alpha", v.pendingSkillForTest(), "禁用不丢挂载：发送时现查，再启用仍能带上");
+        String screen = ViewScreen.of(v);
+        assertTrue(screen.contains("已禁用，发送时不会加载"), "标签应如实说明已禁用：" + screen);
+        assertFalse(screen.contains("发送时自动加载"), "禁用态下不该继续承诺自动加载：" + screen);
+
+        enter(v);                                              // 再启用
+        assertTrue(ViewScreen.of(v).contains("发送时自动加载"), "再启用后标签恢复原文");
+    }
+
+    /** /queue 空闲时等价于发送：挂着已禁用技能 → 不挂载、打 notice（与普通发送同一守卫）。 */
+    @Test
+    void queueWithDisabledMountedSkill_noticesAndSendsWithoutSkill() {
+        SkillsStub h = new SkillsStub();
+        h.skills = List.of(on("alpha"));
+        ConversationState s = new ConversationState();
+        CodeTuiView v = view(s, h, new RecordingSink());
+
+        type(v, "/skill");
+        enter(v);
+        enter(v);                                              // 挂载 alpha
+        skills(v);
+        enter(v);                                              // 禁用 alpha
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));
+        v.setInputForTest("/queue hi");
+        enter(v);
+
+        assertEquals("hi", h.lastText);
+        assertNull(h.lastSkill, "/queue 不得把已禁用的技能带出去");
+        assertEquals("技能 alpha 已禁用，本条消息未挂载它（/skills 可启用）", s.notice());
+    }
+
+    /** 排队期间技能被禁用：出队时同一守卫——不挂载、打 notice。 */
+    @Test
+    void dequeueWithSkillDisabledWhileQueued_noticesAndSendsWithoutSkill() {
+        SkillsStub h = new SkillsStub();
+        h.skills = List.of(on("alpha"));
+        ConversationState s = new ConversationState();
+        CodeTuiView v = view(s, h, new RecordingSink());
+
+        type(v, "/skill");
+        enter(v);
+        enter(v);                                              // 挂载 alpha
+        s.onTurnStarted(1);                                    // 回合在飞 → 带技能的消息走排队
+        v.setInputForTest("hi");
+        enter(v);
+        assertEquals(1, s.queuedCount(), "前置：已排队");
+        skills(v);                                             // 回合中也能开面板
+        enter(v);                                              // 禁用 alpha
+        v.feedKeyForTest(KeyEvent.ofKey(KeyCode.ESCAPE));
+        s.onTurnComplete(1);
+        v.tickForTest();                                       // 空闲批出队
+
+        assertEquals("hi", h.lastText, "出队应照常发送正文");
+        assertNull(h.lastSkill, "出队不得把排队期间被禁用的技能带出去");
+        assertEquals("技能 alpha 已禁用，本条消息未挂载它（/skills 可启用）", s.notice());
     }
 
     @Test

@@ -1090,7 +1090,7 @@ public final class CodeTuiView extends InlineApp {
             if (next != null) {
                 releaseBrake();              // 用户的真实输入：重置自动回合刹车
                 goalUserDispatch();          // 排队消息出队=到达模型：goal 恢复 RUNNING + 记对话边界
-                dispatch(next.text(), next.skill());
+                dispatch(next.text(), guardDisabledSkill(next.skill()));   // 排队期间可能被禁用：同一守卫
                 return computeFollowUpFlags();   // 本批已提交：后台送达让到下一批
             }
             if (goalSlotTick()) {            // ← goal 槽（Task 11）：评估启动或自动轮 dispatch
@@ -2838,7 +2838,7 @@ public final class CodeTuiView extends InlineApp {
             clearInput();
             releaseBrake();
             goalUserDispatch();                  // 与 releaseBrake 同位（用户提交即对话边界）
-            String queuedSkill = pendingSkill;       // 一次性：同普通提交，取走挂载
+            String queuedSkill = guardDisabledSkill(pendingSkill);   // 一次性：同普通提交，取走挂载（已禁用则不挂载 + notice）
             pendingSkill = null;
             if (busy()) state.enqueue(body, queuedSkill);
             else dispatch(body, queuedSkill);        // 空闲时「排队」等价于直接发，不必让用户再按一次
@@ -2873,15 +2873,8 @@ public final class CodeTuiView extends InlineApp {
         String effective = injectAttachments(expanded, attached, root);
 
         clearInput();
-        String skill = pendingSkill;                 // 一次性：本条消息取走挂载
+        String skill = guardDisabledSkill(pendingSkill);   // 一次性：本条消息取走挂载（已禁用则打 notice 并不挂载）
         pendingSkill = null;
-        String mounted = skill;                      // lambda 里要读它，而 skill 下面会被置空
-        if (mounted != null && onSubmit.skills().stream().anyMatch(s -> s.name().equals(mounted) && !s.enabled())) {
-            // 挂载后、发送前被禁用：本条不挂载、照常发送。不守的话 agent 侧会静默跳过注入，用户看着 🎯 标签却没生效。
-            // 必须现查清单（不能缓存打开面板时的判断）：用户可能禁用后又启用。
-            state.setNotice("技能 " + mounted + " 已禁用，本条消息未挂载它（/skills 可启用）");
-            skill = null;
-        }
         // 用户真实提交了一条消息（入队与立即提交都算）：重置自动回合刹车。刹车防的是「人不在电脑前时
         // 自动回合无限套娃」，人一开口就说明这个前提不成立了。必须挂在提交上而不是每次按键——
         // 挂按键则用户随手一个方向键就把刹车松开，等于没有刹车。
@@ -3636,6 +3629,22 @@ public final class CodeTuiView extends InlineApp {
         return onSubmit.skills().stream().filter(SkillInfo::enabled).toList();
     }
 
+    /**
+     * 取走挂载时的统一守卫（普通发送 / {@code /queue} / 出队三处共用）：挂载的技能此刻已禁用 → 本条不挂载、
+     * 打 notice、返回 {@code null}。不守的话 agent 侧会静默跳过注入，用户看着 🎯 标签却没生效。
+     * 必须<b>现查</b>清单（不能缓存挂载那一刻的判断）：用户可能禁用后又启用。
+     */
+    private String guardDisabledSkill(String skill) {
+        if (skill == null) {
+            return null;
+        }
+        if (onSubmit.skills().stream().anyMatch(s -> s.name().equals(skill) && !s.enabled())) {
+            state.setNotice("技能 " + skill + " 已禁用，本条消息未挂载它（/skills 可启用）");
+            return null;
+        }
+        return skill;
+    }
+
     /** 打开技能选择器；无启用技能则提示不弹（区分「真没有」与「全禁用了」）。默认高亮第一项。 */
     private void openSkillPicker() {
         if (enabledSkills().isEmpty()) {
@@ -3699,9 +3708,17 @@ public final class CodeTuiView extends InlineApp {
     /** 测试专用：读取技能选择器当前窗口。 */
     Element[] skillPickerChildrenForTest() { return skillPickerChildren(); }
 
-    /** 已挂载技能标签：固定在输入框正上方。发送时随本条消息带走并自动清除；Esc 也可移除。 */
+    /**
+     * 已挂载技能标签：固定在输入框正上方。发送时随本条消息带走并自动清除；Esc 也可移除。
+     * 挂载<b>刻意不</b>随禁用而丢（用户可能禁用后又启用，发送时现查），但标签得说实话：
+     * 此刻已禁用的不再写「发送时自动加载」，改说「已禁用，发送时不会加载」并指路 /skills。
+     */
     private Element skillTag() {
-        return text("  🎯 " + pendingSkill + "   （发送时自动加载 · Esc 移除）").style(PICK_TITLE);
+        boolean disabled = onSubmit.skills().stream()
+                .anyMatch(s -> s.name().equals(pendingSkill) && !s.enabled());
+        return text(disabled
+                ? "  🎯 " + pendingSkill + "   （已禁用，发送时不会加载 · /skills 可启用 · Esc 移除）"
+                : "  🎯 " + pendingSkill + "   （发送时自动加载 · Esc 移除）").style(PICK_TITLE);
     }
 
     // ── /skills 技能管理面板（启停） ─────────────────────────────────────
@@ -3744,7 +3761,9 @@ public final class CodeTuiView extends InlineApp {
         SkillToggleResult r = onSubmit.setSkillEnabled(s.name(), target);
         if (!r.applied()) {
             state.setNotice("技能 " + s.name() + " 不在当前清单中，未变更");
-        } else if (!r.persisted()) {
+            return;
+        }
+        if (!r.persisted()) {
             state.setNotice((target ? "已启用 " : "已禁用 ") + s.name() + "（仅本次运行，写回 skills.json 失败）");
         }
     }
