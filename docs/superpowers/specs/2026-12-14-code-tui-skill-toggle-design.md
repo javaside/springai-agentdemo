@@ -1,7 +1,7 @@
 # code-tui 技能启用 / 禁用 设计
 
 - 日期：2026-12-14
-- 状态：待批准
+- 状态：已批准·已实现（计划：docs/superpowers/plans/2026-12-14-code-tui-skill-toggle.md）
 - 模块：`springai-code-tui`；分支 `feature/skill-toggle`
 - 关联：[implementation-map §11 技能](../../../springai-code-tui/docs/implementation-map.md#11-技能)、[guide/skills.md](../../../springai-code-tui/docs/guide/skills.md)
 
@@ -184,10 +184,17 @@
 
 ## 8. 提交拆分（同一分支，`--no-ff` 合并 main，不推送）
 
+按「一次提交只做一件事」落成 5 个代码提交（实施计划 Task 1–5，比初稿的 3 个更细，各自独立可审）：
+
 1. `fix:` 同名技能路由到用户级——SkillsTool 改从去重后的 Skill 表直接构建（新 `SkillToolFactory`；守卫 + 模板守卫 +
    等价性测试红 → 绿）
-2. `feat:` 技能启用/禁用——SkillEnablementStore 落盘 + SkillCatalog 过滤 + ReloadableSkillTool 切换与拦截
-3. `feat:` /skills 改为技能管理面板，/skill 只列启用项；文档同步
+2. `feat:` 技能启停状态落盘——SkillEnablementStore（`<root>/.codetui/skills.json`）
+3. `feat:` SkillCatalog 按禁用集过滤——禁用项不进 Skill 工具、清单标 `enabled=false`
+4. `feat:` ReloadableSkillTool 运行期启停——禁用即从模型侧摘除、调用返回指路提示（含 `SkillToggleResult`、
+   `CodingAgent`/`SubmitHandler` 门面、`injectSkill` 守卫）
+5. `feat:` /skills 改为技能管理面板——Enter 启停、/skill 只列启用项、发送前守卫
+
+外加首尾各一个 `docs:` 提交（设计稿与计划 / 文档同步）。
 
 ## 9. 留给实现者
 
