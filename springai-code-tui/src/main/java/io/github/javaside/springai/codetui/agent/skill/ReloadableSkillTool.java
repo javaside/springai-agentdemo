@@ -48,7 +48,7 @@ public final class ReloadableSkillTool implements ToolCallback {
 
     /** 生产构造：项目根 + 真实 {@code ~}（用户级三层目录）。构造即做一次 {@link #reload()}。 */
     public ReloadableSkillTool(Path projectRoot) {
-        this(() -> SkillCatalog.load(projectRoot));
+        this(() -> SkillCatalog.load(projectRoot, SkillCatalog.homeDir()));
     }
 
     /**

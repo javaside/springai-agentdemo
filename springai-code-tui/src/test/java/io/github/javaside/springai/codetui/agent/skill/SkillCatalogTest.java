@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -207,6 +208,91 @@ class SkillCatalogTest {
 
         assertEquals("按 Conventional Commits 规范撰写提交信息。",
                 find(loaded.skills(), "git-commit-message").description(), "单行描述应原样保留");
+    }
+
+    /** 未传禁用集 / 禁用集为空：清单里每个技能都是启用态。 */
+    @Test
+    void enabledDefaultsTrue_whenNothingDisabled(@TempDir Path root, @TempDir Path homeDir) throws Exception {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+
+        assertTrue(find(SkillCatalog.load(root, homeDir).skills(), "api-review").enabled());
+        assertTrue(find(SkillCatalog.load(root, homeDir, Set.of()).skills(), "api-review").enabled());
+    }
+
+    /** 禁用项：清单仍列出（enabled=false，供 /skills 面板再启用），但不进 Skill 工具描述。 */
+    @Test
+    void disabledSkill_excludedFromToolButListed(@TempDir Path root, @TempDir Path homeDir) throws Exception {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        writeSkill(root, "seam-craft", "接缝工艺。");
+
+        SkillCatalog.Loaded loaded = SkillCatalog.load(root, homeDir, Set.of("api-review"));
+
+        SkillInfo api = find(loaded.skills(), "api-review");
+        assertFalse(api.enabled(), "禁用项应仍在清单里且 enabled=false");
+        assertTrue(find(loaded.skills(), "seam-craft").enabled());
+        assertNotNull(loaded.tool(), "仍有启用项时工具必须存在");
+        String desc = loaded.tool().getToolDefinition().description();
+        assertFalse(desc.contains("<name>api-review</name>"), "禁用项不得出现在 <available_skills>");
+        assertTrue(desc.contains("<name>seam-craft</name>"), "启用项不受影响");
+    }
+
+    /** 全部禁用：工具为 null（代理退化为空 Skill 工具），清单仍完整列出。 */
+    @Test
+    void allDisabled_returnsNullTool(@TempDir Path root, @TempDir Path homeDir) throws Exception {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+
+        SkillCatalog.Loaded loaded = SkillCatalog.load(root, homeDir, Set.of("api-review"));
+
+        assertNull(loaded.tool(), "全部禁用时不应构建工具");
+        assertEquals(1, loaded.skills().size(), "清单仍应列出被禁用的技能");
+        assertFalse(loaded.skills().get(0).enabled());
+    }
+
+    /** 禁用集里的陈旧名字（技能目录早已不在）：无害，不影响其它技能的启用态。 */
+    @Test
+    void staleDisabledName_isHarmless(@TempDir Path root, @TempDir Path homeDir) throws Exception {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+
+        SkillCatalog.Loaded loaded = SkillCatalog.load(root, homeDir, Set.of("ghost-never-on-disk"));
+
+        assertTrue(find(loaded.skills(), "api-review").enabled());
+        assertNotNull(loaded.tool());
+    }
+
+    /**
+     * 嵌套布局：技能目录下还有子目录 SKILL.md（库 loadDirectory 递归会把两者都扫成独立技能）。
+     * 禁用子技能、父技能启用时，子技能不得随父目录漏回工具——这正是不走 Builder 按目录重读的理由（spec §3.2/§5.1）。
+     */
+    @Test
+    void nestedSkillDisabled_doesNotLeakThroughParent(@TempDir Path root, @TempDir Path homeDir) throws Exception {
+        writeRawSkill(root, "parent", """
+                ---
+                name: parent
+                description: 父技能。
+                ---
+
+                父正文。
+                """);
+        Path nested = root.resolve(SkillCatalog.DIR_NAME).resolve("parent").resolve("refs");
+        Files.createDirectories(nested);
+        Files.writeString(nested.resolve("SKILL.md"), """
+                ---
+                name: nested
+                description: 嵌套子技能。
+                ---
+
+                嵌套正文。
+                """);
+
+        SkillCatalog.Loaded loaded = SkillCatalog.load(root, homeDir, Set.of("nested"));
+
+        assertFalse(find(loaded.skills(), "nested").enabled(), "嵌套子技能应在清单里且 enabled=false");
+        assertTrue(find(loaded.skills(), "parent").enabled());
+        String desc = loaded.tool().getToolDefinition().description();
+        assertFalse(desc.contains("<name>nested</name>"), "被禁用的嵌套子技能不得随父目录漏进工具");
+        assertTrue(desc.contains("<name>parent</name>"));
+        String body = decode(loaded.tool().call("{\"command\":\"nested\"}"));
+        assertFalse(body.contains("嵌套正文"), "被禁用的嵌套子技能不得可调用");
     }
 
     /** 在 {@code <base>/<dirName>/<name>/SKILL.md} 写一个技能。 */
