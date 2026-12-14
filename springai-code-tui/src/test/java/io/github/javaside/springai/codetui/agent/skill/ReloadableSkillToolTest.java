@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -143,6 +144,167 @@ class ReloadableSkillToolTest {
                 tool.skills().stream().filter(s -> s.name().equals("hyperframes")).findFirst().orElseThrow()
                         .description(),
                 "skills() 清单应为折叠后描述（/skills、/skill 面板数据源）");
+    }
+
+    /** 禁用：清单仍列出（enabled=false）、描述摘除、调用返回指路提示；其它技能不受影响。 */
+    @Test
+    void disabledSkill_leavesDescriptionAndCallReturnsHint(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        writeSkill(root, "seam-craft", "接缝工艺。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+
+        SkillToggleResult r = tool.setDisabled("api-review", true);
+
+        assertTrue(r.applied()); assertTrue(r.persisted());
+        assertFalse(tool.skills().stream().filter(s -> s.name().equals("api-review")).findFirst().orElseThrow().enabled(),
+                "禁用项应仍在清单里且 enabled=false");
+        assertTrue(tool.isDisabled("api-review"));
+        assertFalse(tool.getToolDefinition().description().contains("<name>api-review</name>"), "描述应摘除禁用项");
+        assertTrue(tool.getToolDefinition().description().contains("<name>seam-craft</name>"), "其它技能不受影响");
+        String body = tool.call("{\"command\":\"api-review\"}");
+        assertTrue(body.contains("技能 api-review 已被用户禁用"), "调用禁用项应返回指路提示，实际：" + body);
+        assertTrue(body.contains("不要重试"), "提示应明确让模型不要重试");
+        assertTrue(tool.call("{\"command\":\"seam-craft\"}").contains("测试技能正文"), "启用项应仍可调用");
+    }
+
+    /** 再启用：描述与调用都恢复。 */
+    @Test
+    void reEnable_restores(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+        tool.setDisabled("api-review", true);
+
+        SkillToggleResult r = tool.setDisabled("api-review", false);
+
+        assertTrue(r.applied()); assertTrue(r.persisted());
+        assertFalse(tool.isDisabled("api-review"));
+        assertTrue(tool.getToolDefinition().description().contains("<name>api-review</name>"));
+        assertTrue(tool.call("{\"command\":\"api-review\"}").contains("测试技能正文"));
+    }
+
+    /** 切到已是的状态：算已应用、无需落盘（不是失败）。 */
+    @Test
+    void toggleToSameState_isAppliedAndPersisted(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+        tool.setDisabled("api-review", true);
+
+        SkillToggleResult r = tool.setDisabled("api-review", true);
+
+        assertTrue(r.applied()); assertTrue(r.persisted());
+    }
+
+    /** 同态再切要重试落盘：上次写失败后，再切一次应把文件补上并如实报告，而不是误报「已持久化」。 */
+    @Test
+    void sameState_retriesSaveAfterEarlierFailure(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        Path file = SkillEnablementStore.fileFor(root);
+        Files.createDirectories(file);                       // 先把目标路径占成非空目录 → 首次落盘必失败
+        Files.writeString(file.resolve("occupant"), "x");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
+        assertFalse(tool.setDisabled("api-review", true).persisted(), "前置：首次落盘失败，仅本次运行生效");
+        Files.delete(file.resolve("occupant"));
+        Files.delete(file);                                   // 障碍移除
+
+        SkillToggleResult r = tool.setDisabled("api-review", true);   // 同态再切
+
+        assertTrue(r.applied());
+        assertTrue(r.persisted(), "同态切换应重试落盘并如实报告");
+        assertTrue(Files.isRegularFile(file), "文件应已补上");
+        assertEquals(Set.of("api-review"), SkillEnablementStore.load(root).disabled(), "补上的应是当前完整禁用集");
+    }
+
+    /**
+     * 块标量修复 × 禁用：被禁用的恰是描述损坏（{@code description: >}）的技能时，修复表里有它的条目而工具描述里
+     * 没有它的块——修复只替换命中的块，不得报错、不得伤及其它技能的块。钉住「按名修复」与「按名摘除」正交。
+     */
+    @Test
+    void disabledFoldedSkill_leavesOtherBlocksIntact(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeRawSkill(homeDir, "hyperframes", """
+                ---
+                name: hyperframes
+                description: >
+                  Mandatory entry point: read this first.
+                ---
+
+                正文。
+                """);
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+
+        tool.setDisabled("hyperframes", true);
+
+        String desc = tool.getToolDefinition().description();
+        assertFalse(desc.contains("<name>hyperframes</name>"), "禁用项不得出现在描述里");
+        assertTrue(desc.contains("<name>api-review</name>"), "健康技能的块不受影响");
+        assertFalse(desc.contains("<description>>"), "不得残留裸块标量指示符");
+        SkillInfo hf = tool.skills().stream().filter(s -> s.name().equals("hyperframes")).findFirst().orElseThrow();
+        assertFalse(hf.enabled());
+        assertEquals("Mandatory entry point: read this first.", hf.description(), "清单侧的折叠描述照旧修复");
+    }
+
+    /**
+     * 全部禁用：代理仍在、名恒为 Skill，描述为空清单；调用提示区分「全部禁用」与「目录为空」。
+     * 点名调某个禁用技能走代理拦截（按名指路），名字不在清单里才落到空 delegate 的「已全部禁用」提示。
+     */
+    @Test
+    void allDisabled_toolRemainsWithDisabledHint(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+
+        tool.setDisabled("api-review", true);
+
+        assertEquals("Skill", tool.getToolDefinition().name(), "代理始终注册");
+        assertTrue(tool.getToolDefinition().description().contains("(当前无可用技能)"));
+        String named = tool.call("{\"command\":\"api-review\"}");
+        assertTrue(named.contains("已被用户禁用"), "点名调用禁用技能应按名指路，实际：" + named);
+        assertFalse(named.contains("技能目录为空"), "不应把全部禁用说成目录为空");
+        String unknown = tool.call("{\"command\":\"not-a-skill\"}");
+        assertTrue(unknown.contains("已全部被禁用"), "空 delegate 的提示应说明是全部禁用，实际：" + unknown);
+        assertFalse(unknown.contains("技能目录为空"), "不应把全部禁用说成目录为空");
+    }
+
+    /** 不在清单里的名字：不应用、store 不动、不落盘。 */
+    @Test
+    void unknownName_notApplied(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
+
+        SkillToggleResult r = tool.setDisabled("ghost", true);
+
+        assertFalse(r.applied()); assertFalse(r.persisted());
+        assertTrue(Files.notExists(SkillEnablementStore.fileFor(root)), "未变更就不该写文件");
+    }
+
+    /** /reload 重扫后禁用集保持（禁用状态与目录内容是两回事）。 */
+    @Test
+    void reloadKeepsDisabledSet(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool tool = ReloadableSkillTool.forTest(root, homeDir);
+        tool.setDisabled("api-review", true);
+
+        writeSkill(root, "seam-craft", "接缝工艺。");
+        tool.reload();
+
+        assertTrue(tool.isDisabled("api-review"), "reload 不该复活已禁用的技能");
+        assertTrue(tool.getToolDefinition().description().contains("<name>seam-craft</name>"), "新增技能照常可见");
+    }
+
+    /**
+     * store 落盘 → 新实例读到同一状态（模拟重启）。走包级 forTest 注入真实 store 与假 home，不碰真实 {@code ~}
+     * （生产构造只多一步 {@code SkillEnablementStore.load(projectRoot)} + 解析真实 home，均另有覆盖）。
+     */
+    @Test
+    void storeBacked_persistsAcrossInstances(@TempDir Path root, @TempDir Path homeDir) throws IOException {
+        writeSkill(root, "persist-me", "验证落盘。");
+        ReloadableSkillTool first = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
+        assertTrue(first.setDisabled("persist-me", true).persisted());
+        assertTrue(Files.isRegularFile(SkillEnablementStore.fileFor(root)), "应写入 <root>/.codetui/skills.json");
+
+        ReloadableSkillTool second = ReloadableSkillTool.forTest(root, homeDir, SkillEnablementStore.load(root));
+
+        assertFalse(second.skills().stream().filter(s -> s.name().equals("persist-me")).findFirst().orElseThrow().enabled(),
+                "新实例应从 skills.json 读到禁用态");
     }
 
     /** 在 {@code <base>/.codetui/skills/<name>/SKILL.md} 写一个技能（正文含可断言的标记文本）。 */

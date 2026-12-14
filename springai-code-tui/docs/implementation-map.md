@@ -29,7 +29,7 @@
 | 生命周期钩子 /hooks | `CodeTuiView.openHooksPanel` | `agent.hooks.HookRegistry`（信任态可运行期翻转） | [8](#8-工具体系) |
 | 权限层 | `PermissionCallback.call` | `permission.PermissionEngine` | [9](#9-权限层) |
 | MCP | `McpRegistry.init` | `McpConfigLoader`、`McpClientManager` | [10](#10-mcp) |
-| 技能 / `/skill` | `ReloadableSkillTool` | `SkillCatalog` | [11](#11-技能) |
+| 技能 / `/skill` `/skills` | `ReloadableSkillTool` | `SkillCatalog`、`SkillToolFactory`、`SkillEnablementStore` | [11](#11-技能) |
 | 子 agent（内置 + 自定义） | `SubagentTool`（`ReloadableSubagentTool` 代理） | `SubagentCatalog`、`SubagentRunner`、`SubagentLoader` | [12](#12-子-agent) |
 | 后台任务 / `/tasks` | `SubagentTool`(background) | `background.BackgroundTaskRegistry` | [13](#13-后台任务) |
 | 回合中插话 | `CodeTuiView.submissionRoute` | `Interjections`、`InterjectingChatModel` | [14](#14-回合中插话) |
@@ -360,8 +360,8 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 | `/compact` | `onSubmit.compact()` | 要求空闲；已压缩中静默返回 |
 | `/clear` | `killAllBackgroundTasks()` + `clearContext()` + `resetForNewSession()` + 清屏 | `!isBusy()`；**杀任务必须在 reset 之前、闸门之后** |
 | `/context` | `ctxUsage.report()` | 无（任何时刻可查） |
-| `/skill` | `openSkillPicker()` | — |
-| `/skills` | `printSkills()` | 无 |
+| `/skill` | `openSkillPicker()`（只列启用项） | — |
+| `/skills` | `openSkillsManager()`（Enter/空格 启停，落 `skills.json`） | 无（切换只是快照替换 + 小文件写入，不摘连接） |
 | `/agents` | `printAgents()` | 无（只读清单） |
 | `/reload` | `reloadSkills()`（技能 + 子 agent 定义 + MCP 配置，最后者仅空闲） | 子 agent 摘要行走 `subagentsSummary()`；MCP 部分忙碌时跳过并提示 |
 | `/mcp` | `openMcpPicker()`（面板内 `r` 键 = `reloadMcpConfig()`） | 仅空闲 |
@@ -383,7 +383,7 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 
 ### 面板抽象：两套，边界清楚
 
-**本地选择器**（`/model`、思考设置、`/skill`、`/mcp`、`/hooks`、`/permissions`、`/tasks`）——纯 UI 态，
+**本地选择器**（`/model`、思考设置、`/skill`、`/skills`、`/mcp`、`/hooks`、`/permissions`、`/tasks`）——纯 UI 态，
 统一四件套：一个 `boolean picking*` 字段 + `render()` 里一行 `scope` + `onInputKey` 里一行前置分派
 （键处理器**始终返回 HANDLED**，屏蔽全部文本编辑）+ `statusLine()` 里一行。
 共享约定：`clampIndex` 夹下标、↑↓ 移动、`1-9` **只移高亮不隐式确认**、Esc 关闭、空列表直接 return
@@ -571,7 +571,7 @@ sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionR
 | `BochaWebSearch` | `BochaWebSearchTool`（自写） | 仅配 `BOCHA_API_KEY` 才注册 |
 | `ZhipuWebSearch` | `ZhipuWebSearchTool`（自写 REST） | 仅配 `ZHIPU_API_KEY`（与大模型共用一把）才注册；不引官方 SDK，离线 stub 单测全覆盖 |
 | `DeepSeekWebSearch` | `DeepSeekWebSearchTool`（自写 REST） | 配 `DEEPSEEK_API_KEY`（与大模型共用一把）且 `DEEPSEEK_SEARCH_ENABLED≠0` 才注册；工具只留 `query` 一参（时间/域名过滤靠搜索语法写进搜索词），summary 渲染截断 800 字符；离线 stub 单测 + 真机冒烟全覆盖 |
-| `Skill` | `ReloadableSkillTool` 代理 → 库 `SkillsTool` | **始终注册**，零技能退化成空 delegate |
+| `Skill` | `ReloadableSkillTool` 代理 → `SkillToolFactory` 产物（库 `SkillsFunction`） | **始终注册**，零技能 / 全部禁用退化成空 delegate；禁用项不进描述、不可调用（`SkillEnablementStore`） |
 | `Task` `ParallelTasks` | `ReloadableSubagentTool` 代理 → `SubagentTool` | `ParallelTasks` 仅主 agent；specs = 内置 4 + 六层目录自定义（见 [12](#12-子-agent)），`/reload` 热重载 |
 | `TaskOutput` `ListTasks` | `background.BackgroundTaskTool` / `BackgroundTaskListTool` | 仅主 agent |
 | `ExitPlanMode` | `PlanApprovalBridge.exitPlanModeTool` | 仅主 agent |
@@ -874,18 +874,27 @@ reload 与启动重叠时 close 能一并 shutdownNow）。可以不等的依据
 
 ## 11. 技能
 
-`ReloadableSkillTool`（工具名 `Skill`）→ `SkillCatalog` → 库 `SkillsTool`。
+`ReloadableSkillTool`（工具名 `Skill`）→ `SkillCatalog` → `SkillToolFactory` → 库 `SkillsFunction`。
 
 **发现**：六层，加载顺序即优先级（同名后勝ち）：`~/.claude/skills/` → `~/.agents/skills/` →
 `~/.codetui/skills/` → `<root>/.claude/skills/` → `<root>/.agents/skills/` → `<root>/.codetui/skills/`
 （原则：**项目 > 用户，自有 > 兼容**）。`.claude`/`.agents` 四层是兼容 skills.sh 生态安装命令
 （`npx skills add` 等）的落点——它们按检测到的 agent 定向写目录、不写 `.codetui`，且版本行为漂移
 （实测本机只落 `~/.claude/skills`，`~/.agents` 仅剩锁文件），故两个约定都得读；同一技能多处安装
-由 name 去重合并（本类 LinkedHashMap + 库 `SkillsTool.toSkillsMap` 双重去重）。
+由 name 去重（本类 `LinkedHashMap` 后勝ち），清单与工具出自**同一份胜者表**。
 每层直接调 `Skills.loadDirectory(精确层目录)`（已核实 `loadResource` 会对每个 Resource 调 `getFile()`
 当**目录**遍历，它期望技能根目录而非单个 `SKILL.md`）。格式 `<层>/<技能名>/SKILL.md`，
 frontmatter 至少 name + description。目录不存在的层静默跳过；某层抛异常只跳过该层。
 **刻意无内置层**——技能应由使用者放文件即安装。
+
+**构建**（`SkillToolFactory`）：从去重后的胜者表**直接**建工具，**不**把层目录再喂给库 Builder——
+两条实测的坑：① 库 `uniqueByName` 是**先注册者胜**，六层按用户层在前喂进去，同名技能的工具描述与
+调用都会落到**用户级**，与清单（后勝ち）、「项目 > 用户」相反（2026-12-14 前的真 bug）；②
+`loadDirectory` 递归，按胜者目录重读会把技能目录下**嵌套的** `SKILL.md` 一并装回（被禁用的子技能随父目录漏回）。
+库 `Builder.build()` 的实质是 `FunctionToolCallback.builder("Skill", new SkillsFunction(map)).description(模板).inputType(SkillsInput.class)`，
+全是 public 面，只有 `TOOL_DESCRIPTION_TEMPLATE` 是 private——工厂抄了一份逐字副本，
+`SkillToolFactoryTest.templateMatchesUpstream` 反射比对原件、`equivalentToLibraryBuilder` 断言产物与 Builder 逐字相等
+（升级库改了模板 → 直接红）。只读一次盘、`basePath` 不丢。
 
 **注入两条路**：自动路是 `Skill` 工具**描述**里的 `<available_skills>` 清单（系统提示只有一句
 「动手前先看 Skill 工具描述里的清单」）；手动路 `/skill` 由 `CodingAgent.injectSkill` 在发送**前**
@@ -895,14 +904,29 @@ frontmatter 至少 name + description。目录不存在的层静默跳过；某�
 **热重载**：`ReloadableSkillTool` 是**实例恒定、内部可换**的代理。可行依据是 Spring AI 的
 `DefaultToolCallingManager.resolveToolDefinitions` **每次请求**都逐个现调 `getToolDefinition()`
 ——所以 `reload()` 后下一次请求就看到新清单，不必重建任何 `ChatClient`。
-用 `volatile Snapshot(infos, delegate)` **整体原子替换**，读侧永不看到「新列表 + 旧 delegate」。
+用 `volatile Snapshot(infos, delegate, definition, disabled)` **整体原子替换**，读侧永不看到「新列表 + 旧 delegate」。
+
+**启用 / 禁用**（`/skills` 面板，2026-12）：禁用名单落 `<root>/.codetui/skills.json`
+（`SkillEnablementStore`，仅项目级；只记禁用项、坏文件 WARN + 按全部启用 + 原文件不动、写失败仅本次运行生效）。
+禁用项在**装载期**就被 `SkillCatalog` 排除出胜者表里的「启用子集」——模型看到的描述里没有它、
+delegate 的技能表里也没有它（模型侧零残留，上下文随之下沉）；清单侧仍列出（`SkillInfo.enabled=false`），
+面板才能把它再启用。`SkillToggleResult(applied, persisted)` 跨 seam 回传（同 `McpRegistry.ToggleResult`）。
+代理 `call` 另有一道拦截：名字在当前禁用集里就返回「已被用户禁用，不要重试」——只为「回合中途被禁用
+（本次请求的描述里还有它）」与「`-c` 恢复的旧会话里模型凭记忆去调」兜底；入参解析失败原样转发 delegate。
+`CodingAgent.injectSkill` 发送前守卫 `isDisabled`：已禁用则不注入、**也不调工具**（否则 delegate 回的
+「Skill not found」会被包进 `<skill_instruction>`）；View 侧 `guardDisabledSkill` 在取走挂载时现查清单打 notice
+（普通发送 / `/queue` / 出队三处共用；不能缓存打开面板时的判断——用户可能禁用后又启用，挂载刻意不随禁用而丢，
+但 🎯 标签会改口「已禁用，发送时不会加载」）。切换**同步**跑在 UI 线程（`/reload` 本就是同步全扫），
+**无忙碌闸门**（不摘连接不碰在飞调用）；`/reload` 重扫不复活禁用项（loader 每次从 store 现取）。
+`reloadableSkill` 进了 `decoratedList`，**子 agent 与主 agent 共用同一实例**，启停对两边同时生效。
 
 **始终注册、支持从零**：`SkillsTool.build()` 零技能会抛 `At least one skill must be configured`，
 而不注册的话 `/reload` 就永远加载不出「第一个」技能，所以零技能时退化成 `emptyDelegate()`
-（名仍为 `Skill`，清单写「(当前无可用技能)」，调用返回提示告诉用户往哪放文件）。
-代价是零技能时上下文多一个空工具。
+（名仍为 `Skill`，清单写「(当前无可用技能)」，调用返回提示告诉用户往哪放文件）；**全部禁用**同样退化，
+但调用提示分开说「已全部被禁用，可在 /skills 启用」（不说成目录为空）。代价是零技能时上下文多一个空工具。
 
-`skills()` 也走可重载源实时取，所以 `/skills` 面板与模型看到的是同一份。
+`skills()` 也走可重载源实时取：`/skills` 面板看到的是**完整**清单（含禁用项）、`/skill` 选择器只列启用项
+（`CodeTuiView.enabledSkills()` 过滤）、模型看到的是启用子集——三者同源。
 `reloadableSkill` 进了 `decoratedList`，因此**子 agent 也能用 `Skill`**。
 
 ---
@@ -1416,6 +1440,7 @@ record）。设计稿：[2026-09-23 基线](../../docs/superpowers/specs/2026-09
 ├── memory/                 长期记忆（AutoMemoryTools）
 ├── artifacts/              媒体产物 + 超长任务结果（内容寻址，ArtifactGc 500MB 上限）
 ├── skills/<名>/SKILL.md    项目级技能
+├── skills.json             技能启停——禁用名单（仅项目级；/skills 面板写，坏文件 WARN + 按全部启用）
 ├── model.json              上次用的 provider + model
 ├── thinking.json           每模型的思考档位
 ├── permissions.json        项目级权限规则（只能收紧）

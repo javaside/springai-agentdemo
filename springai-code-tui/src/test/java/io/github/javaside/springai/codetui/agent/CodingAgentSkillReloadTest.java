@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import io.github.javaside.springai.codetui.agent.skill.ReloadableSkillTool;
 import io.github.javaside.springai.codetui.agent.skill.SkillCatalog;
 import io.github.javaside.springai.codetui.agent.skill.SkillInfo;
+import io.github.javaside.springai.codetui.agent.skill.SkillToggleResult;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -51,6 +52,33 @@ class CodingAgentSkillReloadTest {
 
         assertFalse(agent.skills().isEmpty(), "无可重载源时 skills() 退回固定清单");
         assertTrue(agent.skills().stream().anyMatch(s -> s.name().equals("fixed")));
+    }
+
+    /** 启停门面委托可重载源：禁用后 skills() 即反映 enabled=false，再启用恢复。 */
+    @Test
+    void setSkillEnabled_delegatesToReloadable(@TempDir Path root, @TempDir Path userDir) throws IOException {
+        writeSkill(root, "api-review", "审查 REST API 设计。");
+        ReloadableSkillTool reloadable = ReloadableSkillTool.forTest(root, userDir);
+        CodingAgent agent = new CodingAgent(null, Map.of(), new StubListener(), "s", new AtomicLong(),
+                null, null, null, List.of(), null, null, reloadable);
+
+        assertTrue(agent.setSkillEnabled("api-review", false).applied());
+        assertFalse(agent.skills().stream().filter(s -> s.name().equals("api-review")).findFirst().orElseThrow().enabled());
+
+        assertTrue(agent.setSkillEnabled("api-review", true).applied());
+        assertTrue(agent.skills().stream().filter(s -> s.name().equals("api-review")).findFirst().orElseThrow().enabled());
+    }
+
+    /** 无可重载源（桩路径）：setSkillEnabled 如实返回未应用。 */
+    @Test
+    void setSkillEnabled_withoutReloadableSource_isNotApplied() {
+        CodingAgent agent = new CodingAgent(null, new StubListener(), "s", new AtomicLong(),
+                null, null, null, List.of(new SkillInfo("fixed", "固定技能", "项目")));
+
+        SkillToggleResult r = agent.setSkillEnabled("fixed", false);
+
+        assertFalse(r.applied()); assertFalse(r.persisted());
+        assertTrue(agent.skills().get(0).enabled(), "桩路径清单不得被改写");
     }
 
     private static void writeSkill(Path base, String name, String description) throws IOException {
