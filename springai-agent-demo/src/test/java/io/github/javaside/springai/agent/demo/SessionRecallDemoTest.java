@@ -2,11 +2,16 @@ package io.github.javaside.springai.agent.demo;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.client.advisor.api.Advisor;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ToolContext;
-import org.springframework.ai.session.EventQuery;
+import org.springframework.ai.session.CreateSessionRequest;
+import org.springframework.ai.session.DefaultSessionService;
+import org.springframework.ai.session.EventFilter;
+import org.springframework.ai.session.InMemorySessionRepository;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.SessionService;
+import org.springframework.ai.session.advisor.SessionAdvisors;
 import org.springframework.ai.session.tool.SessionRecallTools;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
@@ -17,52 +22,65 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * 第 6 课「找回被压缩的内容」的行为，不需要 API key：4 轮 + 压缩后暗号离开可见范围，第 5 轮模型调用
+ * {@code conversation_search} 从整份日志里把它搜回来并作答；旧事件没有回到可见范围。
+ */
 class SessionRecallDemoTest {
 
-    static final String SID = "recall-test";
+    /** 任意一个会话服务即可：拼工具入参只需要工具的 schema。 */
+    static SessionService anySessions() {
+        return DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
+    }
+
+    /** 问「暗号是什么」就请求搜索工具；拿到工具结果后把它原样说出来。 */
+    static ScriptedChatModel recallModel(SessionService any) {
+        return new ScriptedChatModel(p -> ScriptedChatModel.isToolResult(p)
+                ? ScriptedChatModel.text("你最早说的是：" + ScriptedChatModel.firstToolResult(p))
+                : ScriptedChatModel.lastUserText(p).contains("暗号是什么")
+                        ? ScriptedChatModel.toolCall("conversation_search", recallArguments(any, "海棠"))
+                        : ScriptedChatModel.text("回声：" + ScriptedChatModel.lastUserText(p)));
+    }
 
     @Test
-    void recallFindsEventsOutsideTheView() {
-        SessionService sessions = SessionDemoSupport.newSessions();
-        ScriptedChatModel model = new ScriptedChatModel(p -> {
-            if (ScriptedChatModel.isToolResult(p)) {
-                return ScriptedChatModel.text("你最早说的是：" + ScriptedChatModel.firstToolResult(p));
-            }
-            return ScriptedChatModel.lastUserText(p).contains("暗号是什么")
-                    ? ScriptedChatModel.toolCall("conversation_search", recallArguments(sessions, "海棠"))
-                    : ScriptedChatModel.text("回声：" + ScriptedChatModel.lastUserText(p));
-        });
+    void modelSearchesTheWholeLogAndAnswersFromOutsideTheVisiblePart() {
+        ScriptedChatModel model = recallModel(anySessions());
+        SessionRecallDemo demo = new SessionRecallDemo(ChatClient.builder(model).build());
 
-        // 第一步：前 4 轮 + 压缩，然后用代码直接搜——不经过模型
-        SessionRecallDemo.SeededRun seeded = SessionRecallDemo.seed(ChatClient.builder(model).build(), sessions, SID);
-        assertEquals(9, seeded.logSizeBefore());
-        assertEquals(4, seeded.viewSizeBefore());
-        // 召回首先是 SessionService 的读 API：代码直调搜索与模型手里的工具查的是同一份日志。
-        // 这里在召回那一轮之前搜，所以只有 2 条；事后整份日志再搜会多出本轮自己的回答（搜索覆盖整份日志，含当前回合）
-        assertEquals(2, seeded.codeHits().size());
-        assertEquals(MessageType.USER, seeded.codeHits().get(0).getMessageType());
-        assertTrue(seeded.codeHits().get(0).getMessage().getText().contains("海棠"));
-        List<SessionEvent> hits = seeded.codeHits();
+        demo.run();
 
-        // 第二步：让模型自己搜
-        SessionRecallDemo.RecallRun run = SessionRecallDemo.recall(ChatClient.builder(model).build(), sessions, SID,
-                List.of());
-        List<SessionEvent> hitsAfter = sessions.searchEvents(SID, EventQuery.keyword("海棠"));
-        assertEquals(3, hitsAfter.size());
-        assertEquals(ids(hitsAfter.subList(0, 2)), ids(seeded.codeHits()));
-        assertFalse(ids(run.viewAfter()).contains(hits.get(0).getId()));   // 旧事件没有回到视图
-        assertTrue(ids(run.logAfter()).contains(hits.get(0).getId()));     // 但一直在日志里
-        assertTrue(run.answer().contains("海棠"));
-        assertEquals(13, run.logAfter().size());
-        assertEquals(8, run.viewAfter().size());
+        List<SessionEvent> log = demo.sessions.getEvents(SessionRecallDemo.SESSION_ID, EventFilter.all());
+        List<String> visible = ids(demo.sessions.getEvents(SessionRecallDemo.SESSION_ID, EventFilter.active()));
+        assertEquals(13, log.size());                                                   // 4 轮 8 条 + 边界 + 第 5 轮 4 条
+        assertEquals(8, visible.size());
+        assertTrue(log.get(10).hasToolCalls());                                          // 第 11 条：模型请求调用搜索工具
+        assertEquals("conversation_search",
+                ((AssistantMessage) log.get(10).getMessage()).getToolCalls().get(0).name());
+        assertFalse(visible.contains(log.get(0).getId()));                               // 暗号那一轮仍不可见
         assertEquals(List.of(1, 3, 5, 7, 5, 7), model.promptSizes());
     }
 
     @Test
+    void withoutSessionIdInToolContextTheToolCallFails() {
+        // 负向：不带 .sessionIdInToolContext(true)，模型调用搜索工具时拿不到会话 id
+        SessionService sessions = anySessions();
+        sessions.create(CreateSessionRequest.builder().id("neg").build());
+        List<Advisor> advisors = SessionAdvisors.builder(sessions).build();          // 注意：没有 sessionIdInToolContext(true)
+        ChatClient client = ChatClient.builder(recallModel(sessions)).build();
+
+        // 实测（2026-12-15 探针）：IllegalArgumentException: ToolContext is required by the method as an argument
+        Exception ex = assertThrows(IllegalArgumentException.class, () -> client.prompt().user("暗号是什么")
+                .advisors(advisors).advisors(SessionAdvisors.session("neg"))
+                .tools(SessionRecallTools.builder(sessions).build()).call().content());
+        assertTrue(ex.getMessage().contains("ToolContext is required"), ex.getMessage());
+    }
+
+    @Test
     void recallArgumentsTargetTheKeywordParameter() {
-        SessionService sessions = SessionDemoSupport.newSessions();
+        SessionService sessions = anySessions();
         ToolCallback recall = recallTool(sessions);
 
         String result = recall.call(recallArguments(sessions, "海棠"),
