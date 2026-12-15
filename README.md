@@ -29,7 +29,7 @@
 | 步 | 模块 | 对应公式 | 一句话 |
 |----|------|---------|--------|
 | ① | [springai-core-demo](springai-core-demo/README.md) | 模型 | 对话、模板、流式、结构化输出、RAG |
-| ② | [springai-agent-demo](springai-agent-demo/README.md) | 工具 + 记忆 + 循环 | `@Tool` 工具调用、会话课程六课（会话基础 / 事件过滤 / 接入 ChatClient / 压缩 / 召回 / 自定义事件，即 Session Memory）、多步 Agent |
+| ② | [springai-agent-demo](springai-agent-demo/README.md) | 工具 + 记忆 + 循环 | `@Tool` 工具调用、会话课程五课（三步接入 / 只带最近 N 条 / 压缩 / 召回 / 进阶直接用 SessionService，即 Session Memory）、多步 Agent |
 | ③ | [springai-boot-demo](springai-boot-demo/README.md) | （工程化） | Spring Boot 自动装配、MCP、会话落库 |
 | ④ | [springai-jline-demo](springai-jline-demo/README.md) | （界面） | JLine 3 终端界面基础 |
 | ⑤ | [springai-tamboui-demo](springai-tamboui-demo/README.md) | （界面·框架） | TamboUI 终端 UI 框架入门课程（八课：创建→渲染模型→文本→组件→布局→事件→DSL→行内） |
@@ -81,26 +81,25 @@
 | # | 示例 | 你将学到 |
 |---|------|---------|
 | 1 | 工具调用 | `@Tool` 定义方法、`tools(...)` 注册，模型按需调用 Java 代码 |
-| 2 | 对话记忆（ChatMemory，已弃用） | `MessageWindowChatMemory` + 记忆 Advisor，多轮对话不忘上文；留着与示例 5 对照 |
-| 3 | 会话基础（不需要 key） | 不调模型、只用 `SessionService`：会话是只追加的事件日志，回合与视图是什么（官方 Concepts 页） |
-| 4 | 事件过滤（不需要 key） | `EventFilter` 的 `all()` / `active()` / `lastN(n)`：读侧过滤不改日志，窗口永远对齐回合起点 |
-| 5 | 会话记忆：接入 ChatClient | `SessionAdvisors` 两个 advisor 替你 append / read；系统提示词不进会话 |
-| 6 | 会话压缩 | 压缩只往日志追加一条按 id 点名的边界、不改写日志；边界永远落在回合之间 |
-| 7 | 会话召回 | 被压缩的内容仍在日志里：代码用 `searchEvents` 搜，模型用 `conversation_search` 自己搜 |
-| 8 | 自定义事件（进阶，不需要 key） | 事件类型就是一个名字；运行状态记进日志、带版本号追加 |
-| 9 | 多步 Agent | 模型自动规划、连续调用多个工具完成一个任务（综合题） |
-| 10 | Advisor 顺序（ChatMemory，已弃用） | 记忆与工具 Advisor 的顺序决定中间消息是否入记忆（2 条 vs 6 条，一跑便知；只对 ChatMemory 成立） |
+| 2 | 对话记忆（ChatMemory，已弃用） | `MessageWindowChatMemory` + 记忆 Advisor，多轮对话不忘上文；留着与示例 3 对照 |
+| 3 | 会话记忆：三步接入 | 建会话服务 → 挂 advisor → 每次请求带会话 id，三步让 `ChatClient` 记住上下文 |
+| 4 | 会话记忆：只带最近 N 条 | 一行配置让模型每次只带最近 N 条历史，历史一条不丢 |
+| 5 | 会话压缩 | 上下文快撑爆时旧回合自动离开模型视野，仍在会话里 |
+| 6 | 会话召回 | 把会话搜索工具注册给模型，它自己把被压缩的内容搜回来 |
+| 7 | 进阶：直接用 SessionService（不需要 key） | 不调模型，自己建会话、追加事件（含自定义事件）、读回来——看懂会话里存了什么 |
+| 8 | 多步 Agent | 模型自动规划、连续调用多个工具完成一个任务（综合题） |
+| 9 | Advisor 顺序（ChatMemory，已弃用） | 记忆与工具 Advisor 的顺序决定中间消息是否入记忆（2 条 vs 6 条，一跑便知；只对 ChatMemory 成立） |
 
 进阶（第三方库增强件）：
 
 | # | 示例 | 你将学到 |
 |---|------|---------|
-| 11 | 工具搜索 | `ToolSearchToolCallingAdvisor` 按需发现工具，工具多时省 token |
-| 12 | Skill 技能 | 把「可复用的领域指令」按需注入对话 |
-| 13 | TodoWrite 任务清单 | 让 Agent 显式维护任务列表并实时展示进度 |
+| 10 | 工具搜索 | `ToolSearchToolCallingAdvisor` 按需发现工具，工具多时省 token |
+| 11 | Skill 技能 | 把「可复用的领域指令」按需注入对话 |
+| 12 | TodoWrite 任务清单 | 让 Agent 显式维护任务列表并实时展示进度 |
 
-示例 3–8 是按[官方 Session Memory 文档](https://docs.spring.io/spring-ai/reference/api/session.html)页序排的一门小课，
-顺序不要跳（详见模块 README 的课程总表）。
+示例 3–7 是一门以用为主线的小课：第 3 课三步接入，之后每遇到一个问题多加一两行配置
+（每课对应[官方 Session Memory 文档](https://docs.spring.io/spring-ai/reference/api/session.html)的一页，详见模块 README）。
 
 **本步核心认知**：工具 + 记忆 + 模型自己的决策循环，就是 Agent 的全部。
 **工程提醒**：模型能「调用」你的代码，不等于它会「使用」你的代码——参数怎么设计、错误怎么反馈，都是工程问题。
