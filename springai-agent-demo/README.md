@@ -61,15 +61,16 @@ List<Advisor> advisors = SessionAdvisors.builder(sessions).build();
 // ③ 会话 id：同一个 id 就是同一段记忆；不同用户用不同 id
 String sessionId = "user-1";
 
-// 每个请求都要带这两样：advisor 和会话 id
-chatClient.prompt().user("我最喜欢的编程语言是 Java，请记住。")
-        .advisors(advisors)
-        .advisors(SessionAdvisors.session(sessionId))
-        .call().content();
-chatClient.prompt().user("我刚才说我最喜欢的编程语言是什么？")
-        .advisors(advisors)
-        .advisors(SessionAdvisors.session(sessionId))
-        .call().content();
+// 每个请求都要带这两样：advisor 和会话 id（下面每课都这么问）
+private String ask(List<Advisor> advisors, String sessionId, String question) {
+    return chatClient.prompt().user(question)
+            .advisors(advisors)
+            .advisors(SessionAdvisors.session(sessionId))
+            .call().content();
+}
+
+ask(advisors, sessionId, "我最喜欢的编程语言是 Java，请记住。");
+ask(advisors, sessionId, "我刚才说我最喜欢的编程语言是什么？");
 
 // 会话里存了什么：一问一答各是一条事件（事件 = 一条消息 + id + 时间戳）
 sessions.getEvents(sessionId, EventFilter.all())
@@ -183,7 +184,7 @@ for (String fact : FACTS) {
 
 ```java
 List<Advisor> advisors = SessionAdvisors.builder(sessions)
-        .compaction(new TurnCountTrigger(2), WindowCompactionStrategy.builder().lastTurns(2)
+        .compaction(new TurnCountTrigger(2), WindowCompactionStrategy.builder().lastTurns(1)
                 .summarizer(ChatModelSummarizer.builder(chatModel).build()).build())
         .build();
 ```
@@ -232,7 +233,7 @@ chatClient.prompt().user("我最早告诉你的项目暗号是什么？（看不
 前四课的存与读都是 advisor 代劳的。这一课自己动手做一遍，就知道会话里到底存了什么：
 
 ```java
-static final EventType PROGRESS = EventType.of("DEMO.PROGRESS");   // 自己的事件类型：大写、带前缀
+static final EventType PROGRESS = EventType.of("DEMO.PROGRESS");   // 类字段：自己的事件类型，名字大写、带前缀
 
 SessionService sessions = DefaultSessionService.builder()
         .sessionRepository(InMemorySessionRepository.builder().build())
@@ -248,9 +249,13 @@ sessions.appendEvent(SessionEvent.builder().sessionId(sessionId).type(PROGRESS)
 sessions.appendMessage(sessionId, AssistantMessage.builder().content("明天晴，26℃。").build());
 sessions.appendEvent(SessionEvent.builder().sessionId(sessionId).type(PROGRESS)
         .payload("step", "done").payload("percent", 100).build());
-// ③ 读回来：整份日志，或只要某一种事件
-sessions.getEvents(sessionId, EventFilter.all());
-sessions.getEvents(sessionId, EventFilter.builder().eventTypes(Set.of(PROGRESS)).build());
+// ③ 读回来：整份日志；或只要某一种事件（自己类型的事件不进 prompt，要用 eventTypes 从整份日志里读）
+for (SessionEvent e : sessions.getEvents(sessionId, EventFilter.all())) {
+    System.out.println(e.hasMessage() ? e.getMessageType() + "  " + e.getMessage().getText()
+            : e.getType() + "  " + e.getPayload());
+}
+sessions.getEvents(sessionId, EventFilter.builder().eventTypes(Set.of(PROGRESS)).build())
+        .forEach(e -> System.out.println(e.getPayload()));
 ```
 
 真实运行片段：
