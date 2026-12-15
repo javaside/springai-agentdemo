@@ -33,7 +33,7 @@ public class SessionMemoryDemo implements Demo {
 
     @Override
     public int order() {
-        return 5;
+        return 3;
     }
 
     /** 包级可见：测试要检查跑完后会话里存了什么。 */

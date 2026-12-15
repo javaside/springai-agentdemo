@@ -39,7 +39,7 @@ public class SessionCompactionDemo implements Demo {
 
     @Override
     public int order() {
-        return 6;
+        return 5;
     }
 
     /** 包级可见：测试要检查跑完后会话里存了什么。 */

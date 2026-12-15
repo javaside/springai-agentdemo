@@ -57,7 +57,7 @@ public class SessionBasicsDemo implements Demo {
 
     @Override
     public int order() {
-        return 3;
+        return 7;
     }
 
     @Override

@@ -5,10 +5,9 @@ import io.github.javaside.springai.agent.demo.Demo;
 import io.github.javaside.springai.agent.demo.MultiStepAgentDemo;
 import io.github.javaside.springai.agent.demo.SessionBasicsDemo;
 import io.github.javaside.springai.agent.demo.SessionCompactionDemo;
-import io.github.javaside.springai.agent.demo.SessionCustomEventDemo;
-import io.github.javaside.springai.agent.demo.SessionEventFilterDemo;
 import io.github.javaside.springai.agent.demo.SessionMemoryDemo;
 import io.github.javaside.springai.agent.demo.SessionRecallDemo;
+import io.github.javaside.springai.agent.demo.SessionWindowDemo;
 import io.github.javaside.springai.agent.demo.SkillToolDemo;
 import io.github.javaside.springai.agent.demo.TodoWriteToolDemo;
 import io.github.javaside.springai.agent.demo.ToolCallingDemo;
@@ -54,7 +53,7 @@ public class AgentDemoApplication {
 
     /**
      * 所有示例共享的 ChatClient。会话 advisors 不挂在这里：会话记忆 advisor 要求每个请求都带会话 id，
-     * 缺了会直接抛异常，所以由各个会话示例按请求传入（见 {@code SessionDemoSupport}）。
+     * 缺了会直接抛异常，所以由各个会话示例按请求传入（见各示例的 {@code run()}）。
      */
     static ChatClient buildChatClient(ChatModel chatModel) {
         return ChatClient.builder(chatModel)
@@ -63,18 +62,17 @@ public class AgentDemoApplication {
     }
 
     /**
-     * 全部示例，按菜单顺序排列（与各自的 {@code order()} 一致）。示例 3 / 4 / 8 是不调模型的会话课，无参构造。
+     * 全部示例，按菜单顺序排列（与各自的 {@code order()} 一致）。示例 7 不调模型，无参构造。
      */
     static List<Demo> demos(ChatClient chatClient) {
         return List.of(
                 new ToolCallingDemo(chatClient),
                 new ChatMemoryDemo(chatClient),
-                new SessionBasicsDemo(),
-                new SessionEventFilterDemo(),
                 new SessionMemoryDemo(chatClient),
+                new SessionWindowDemo(chatClient),
                 new SessionCompactionDemo(chatClient),
                 new SessionRecallDemo(chatClient),
-                new SessionCustomEventDemo(),
+                new SessionBasicsDemo(),
                 new MultiStepAgentDemo(chatClient),
                 new ToolMemoryAdvisorDemo(chatClient),
                 new ToolSearchDemo(chatClient),
