@@ -3,8 +3,6 @@ package io.github.javaside.springai.agent;
 import io.github.javaside.springai.agent.demo.Demo;
 import io.github.javaside.springai.agent.demo.ScriptedChatModel;
 import io.github.javaside.springai.agent.demo.SessionBasicsDemo;
-import io.github.javaside.springai.agent.demo.SessionCustomEventDemo;
-import io.github.javaside.springai.agent.demo.SessionEventFilterDemo;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 
@@ -20,13 +18,13 @@ class AgentDemoApplicationTest {
     }
 
     @Test
-    void demosAreNumberedOneToThirteenInMenuOrder() {
+    void demosAreNumberedOneToTwelveInMenuOrder() {
         List<Demo> demos = AgentDemoApplication.demos(anyClient());
 
-        assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13), demos.stream().map(Demo::order).toList());
-        assertEquals(List.of("ToolCallingDemo", "ChatMemoryDemo", "SessionBasicsDemo", "SessionEventFilterDemo",
-                "SessionMemoryDemo", "SessionCompactionDemo", "SessionRecallDemo", "SessionCustomEventDemo",
-                "MultiStepAgentDemo", "ToolMemoryAdvisorDemo", "ToolSearchDemo", "SkillToolDemo", "TodoWriteToolDemo"),
+        assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), demos.stream().map(Demo::order).toList());
+        assertEquals(List.of("ToolCallingDemo", "ChatMemoryDemo", "SessionMemoryDemo", "SessionWindowDemo",
+                "SessionCompactionDemo", "SessionRecallDemo", "SessionBasicsDemo", "MultiStepAgentDemo",
+                "ToolMemoryAdvisorDemo", "ToolSearchDemo", "SkillToolDemo", "TodoWriteToolDemo"),
                 demos.stream().map(d -> d.getClass().getSimpleName()).toList());
     }
 
@@ -35,15 +33,13 @@ class AgentDemoApplicationTest {
         List<Demo> demos = AgentDemoApplication.demos(anyClient());
 
         assertEquals("对话记忆（ChatMemory，2.1 起已弃用）", demos.get(1).title());
-        assertEquals("Advisor 顺序（ChatMemory，2.1 起已弃用）", demos.get(9).title());
+        assertEquals("Advisor 顺序（ChatMemory，2.1 起已弃用）", demos.get(8).title());
     }
 
     @Test
-    void lessonsWithoutModelNeedNoChatClient() {
-        // 第 3 / 4 / 8 课无参构造、不调模型：没有 API key 也能跑
+    void lessonWithoutModelNeedsNoChatClient() {
+        // 第 7 课无参构造、不调模型：没有 API key 也能跑
         assertDoesNotThrow(() -> new SessionBasicsDemo().run());
-        assertDoesNotThrow(() -> new SessionEventFilterDemo().run());
-        assertDoesNotThrow(() -> new SessionCustomEventDemo().run());
     }
 
     @Test
