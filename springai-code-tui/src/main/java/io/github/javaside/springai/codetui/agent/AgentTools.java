@@ -119,7 +119,10 @@ import java.util.List;
  * <p><b>会话召回（conversation_search）</b>：挂官方 {@link SessionRecallTools}。压缩是 append-only 的——
  * 被摘要覆盖的事件原地留在日志里（{@code EventFilter.all()} 可读），这个工具让模型把已不在上下文里的原文
  * 按关键词搜回来（{@code SessionRepository.searchEvents} 搜的就是全日志）。它的边界：只匹配消息 text、
- * 纯子串、忽略大小写，tool 结果的数据在 {@code responses[]} 里搜不到；每页 ≤100、最多翻到第 1000 个匹配。
+ * 纯子串、忽略大小写（只保证 ASCII 字母，其它文字看存储的排序规则），tool 结果的数据在 {@code responses[]} 里搜不到，
+ * 压缩摘要事件（synthetic）本身也不进结果——摘要只是复述日志里还在的原文；每页 ≤100、最多翻到第 1000 个匹配。
+ * 工具描述只讲「怎么搜」，「什么时候该想起它」（用户提到更早的内容而上下文里没有 → 先搜再答）写在
+ * {@link #SYSTEM_TEMPLATE} 工作方式段，由 {@code AgentToolsSystemPromptTest} 钉住。
  * 仅主 agent 装配（子 agent 无会话记忆，toolContext 里没有会话 id，挂了恒返回 unavailable）。
  * 曾以「本地单文件、全日志检索边际价值低于成本」为由不挂——那是 2.1 迁移前「压缩销毁式、日志里根本没有原文」
  * 时的判断，迁移后前提已变。
@@ -334,6 +337,9 @@ public final class AgentTools {
             {CO_AUTHOR_GUIDE}
             - 需要项目之外的信息（外部文档、库用法、报错含义等）时，用 webFetch 传入网址和你要抽取的问题来获取；
               它只读网页、不能登录或执行 JS。别凭记忆臆断外部事实。
+            - 用户提到本会话更早的内容（「之前说过」「刚才那段」）而你的上下文里没有时，多半是被压缩了：
+              先用 conversation_search 按关键词把原文搜回来再答（它只搜消息文本、子串匹配；工具结果和压缩摘要本身搜不到）。
+              搜不到就直说没找到，不要凭印象编，也不要直接答「记不得了」。
             - 当需求含糊、动手前关键口径或方案未定、或需要用户在多个实现方案之间拍板时，用 AskUserQuestionTool 向用户提问（一次 1–4 个问题，
               每问 2–4 个选项，可单选或多选）；不要在信息不足时自行臆测方向。
             - 回答简洁，聚焦用户的目标本身。
