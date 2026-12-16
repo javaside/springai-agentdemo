@@ -78,6 +78,7 @@ import org.springframework.ai.session.SessionRepository;
 import org.springframework.ai.session.SessionService;
 import org.springframework.ai.session.advisor.SessionMemoryAdvisor;
 import org.springframework.ai.session.compaction.CompactionStrategy;
+import org.springframework.ai.session.tool.SessionRecallTools;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
 import org.springframework.ai.tokenizer.TokenCountEstimator;
@@ -651,6 +652,15 @@ public final class AgentTools {
         // 而模型调用是插话的唯一送达点——它必须问得到「此刻有没有人在等着说话」才能让路。
         Interjections interjections = new Interjections();
 
+        // 事件溯源会话记忆：文件仓库（<root>/.codetui/sessions/，按项目隔离，进程重启后可加载）+ 「回合/token 感知」压缩。
+        // 单独持有仓库引用：取消回合时 CodingAgent 用它 replaceEvents 裁剪半截历史（DefaultSessionService 不暴露该能力）。
+        // 建在工具装配之前：下面的会话召回工具要吃 sessionService。
+        io.github.javaside.springai.codetui.agent.session.HistoryRewritingRepository sessionRepository =
+                new FileSessionRepository(root.resolve(".codetui").resolve("sessions"));
+        SessionService sessionService = DefaultSessionService.builder()
+                .sessionRepository(sessionRepository)
+                .build();
+
         // TaskOutput：<b>仅主 agent</b>——不进 decoratedList（照记忆工具/ExitPlanMode 的既有做法）。
         // 子 agent 拿不到 Task，自然也没有属于自己的后台任务；给了它只会让它去捞别人的结果。
         // 装饰层数与 Task / ParallelTasks 一致（不包 MediaExternalizingCallback：返回值是纯文本）。
@@ -666,6 +676,19 @@ public final class AgentTools {
                 new ToolEventCallback(BackgroundTaskListTool.create(backgroundRegistry), listener, todoReminder, hooks),
                 permissionEngine, listener);
 
+        // 会话召回：官方 SessionRecallTools（注册名 conversation_search）。压缩是 append-only 的——被摘要覆盖的事件
+        // 原地留在日志里（EventFilter.all() 可读），这个工具让模型把已不在上下文里的原文按关键词搜回来。
+        // <b>仅主 agent</b>：子 agent 无会话记忆，其 toolContext 里没有会话 id，挂了恒返回 unavailable。
+        // 装饰层数与 TaskOutput 一致（返回值是纯文本，不包 MediaExternalizingCallback）。
+        // 它从 ToolContext 读 SESSION_ID_CONTEXT_KEY（chat_memory_conversation_id），由 CodingAgent.submit 放入——
+        // SessionMemoryAdvisor 只写 advisor context 不写 toolContext（官方是 SessionTurnAdvisor 干这事，本项目不用它）。
+        // 2.1.0 的 SessionRecallTools 只有 conversationSearch 一个 @Tool 方法，取 [0]。
+        ToolCallback decoratedRecallTool = new PermissionCallback(
+                new ToolEventCallback(
+                        ToolCallbacks.from(SessionRecallTools.builder(sessionService).build())[0],
+                        listener, todoReminder, hooks),
+                permissionEngine, listener);
+
         // 长期记忆工具：仅主 agent 拥有——不进 decoratedList，避免子 agent 写长期记忆。
         ToolCallback[] memoryDecorated = buildMemoryTools(root, listener, permissionEngine, todoReminder, hooks);
 
@@ -679,27 +702,20 @@ public final class AgentTools {
                 new ToolEventCallback(PlanApprovalBridge.exitPlanModeTool(planBridge), listener, todoReminder, hooks),
                 permissionEngine, listener);
 
-        // 主 agent 工具集 = 原装饰工具 + 记忆工具（仅主 agent）+ ExitPlanMode（仅主 agent）+ Task + ParallelTasks + TaskOutput + ListTasks
+        // 主 agent 工具集 = 原装饰工具 + 记忆工具（仅主 agent）+ ExitPlanMode + Task + ParallelTasks + TaskOutput + ListTasks + conversation_search
         // 注意：ParallelTasks / TaskOutput / ListTasks 仅给主 agent，不进 decoratedList，故子 agent 不能再派并行子 agent（禁递归 fan-out）、
         // 也拿不到、看不到别人的后台任务。
-        // ⚠ 尾部五个下标是「相对末尾」的：往这里加工具必须同时改数组长度<b>和每一个既有下标</b>——
+        // ⚠ 尾部六个下标是「相对末尾」的：往这里加工具必须同时改数组长度<b>和每一个既有下标</b>——
         // 漏改不会编译失败，只会让某个工具静默变成 null 或被覆盖，运行期才炸且报错离原因很远。
-        Object[] toolsWithTask = new Object[decorated.length + memoryDecorated.length + 5];
+        Object[] toolsWithTask = new Object[decorated.length + memoryDecorated.length + 6];
         System.arraycopy(decorated, 0, toolsWithTask, 0, decorated.length);
         System.arraycopy(memoryDecorated, 0, toolsWithTask, decorated.length, memoryDecorated.length);
-        toolsWithTask[toolsWithTask.length - 5] = decoratedExitPlanTool;
-        toolsWithTask[toolsWithTask.length - 4] = decoratedTaskTool;
-        toolsWithTask[toolsWithTask.length - 3] = decoratedParallelTool;
-        toolsWithTask[toolsWithTask.length - 2] = decoratedTaskOutputTool;
-        toolsWithTask[toolsWithTask.length - 1] = decoratedListTasksTool;
-
-        // 事件溯源会话记忆：文件仓库（<root>/.codetui/sessions/，按项目隔离，进程重启后可加载）+ 「回合/token 感知」压缩。
-        // 单独持有仓库引用：取消回合时 CodingAgent 用它 replaceEvents 裁剪半截历史（DefaultSessionService 不暴露该能力）。
-        io.github.javaside.springai.codetui.agent.session.HistoryRewritingRepository sessionRepository =
-                new FileSessionRepository(root.resolve(".codetui").resolve("sessions"));
-        SessionService sessionService = DefaultSessionService.builder()
-                .sessionRepository(sessionRepository)
-                .build();
+        toolsWithTask[toolsWithTask.length - 6] = decoratedExitPlanTool;
+        toolsWithTask[toolsWithTask.length - 5] = decoratedTaskTool;
+        toolsWithTask[toolsWithTask.length - 4] = decoratedParallelTool;
+        toolsWithTask[toolsWithTask.length - 3] = decoratedTaskOutputTool;
+        toolsWithTask[toolsWithTask.length - 2] = decoratedListTasksTool;
+        toolsWithTask[toolsWithTask.length - 1] = decoratedRecallTool;
 
         // token 估算器（JTokkit，spring-ai-commons 提供）：trigger 与摘要策略都需显式提供，无默认值。
         TokenCountEstimator tokenCountEstimator = new JTokkitTokenCountEstimator();

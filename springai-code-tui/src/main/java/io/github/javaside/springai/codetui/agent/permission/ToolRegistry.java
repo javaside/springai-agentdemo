@@ -64,6 +64,9 @@ public final class ToolRegistry {
         // 列自己进程内的后台任务，只读、无外部副作用；同 TaskOutput，不登记会落进 UNKNOWN→每次都弹审批。
         put("ListTasks",           ToolCategory.INTERNAL, null, false);
         put("ExitPlanMode",        ToolCategory.INTERNAL, null, false);   // 提交计划本身无副作用，PLAN 下必须放行
+        // 官方会话召回工具：只读当前会话自己的事件日志（关键词子串匹配），无外部副作用、无路径入参；
+        // 不登记会落 UNKNOWN→DEFAULT 档每搜一次原文就弹一次审批，而它连文件都不碰。
+        put("conversation_search", ToolCategory.INTERNAL, null, false);
         // ── 记忆工具：路径已被库侧钳在 memories root 内（见类注释） ──
         put("MemoryView",       ToolCategory.INTERNAL, "path", false);
         put("MemoryCreate",     ToolCategory.INTERNAL, "path", false);
