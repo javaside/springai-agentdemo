@@ -79,4 +79,4 @@
 
 ## 完成后
 
-- [ ] 回到 `main`，`git merge --no-ff feature/session-recall-tool`。
+- [x] 回到 `main`，`git merge --no-ff feature/session-recall-tool`。
