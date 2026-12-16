@@ -23,6 +23,7 @@
 | `/diff` 工作树快照 | `CodeTuiView.runDiff` | `ui.GitSnapshot`、`ConversationState.pushRawLines`（`Kind.DIFF` 通道） | [5](#5-斜杠命令) |
 | `/context` | `ui.ContextUsage` | `SessionTokenEstimator`、`TokenUsageAccumulator` | [6.1](#61-context-的数据来源) |
 | 自动压缩 / `/compact` | `PreflightCompactionAdvisor` | `BoundedSummarizationCompactionStrategy` | [6.2](#62-自动压缩与-compact) |
+| 会话召回 `conversation_search` | 官方 `SessionRecallTools`（主 agent 工具） | `CodingAgent.submit` 放 `chat_memory_conversation_id` 进 toolContext | [6.2](#62-自动压缩与-compact) / [8.1](#81-内置工具清单) |
 | 会话持久化 / `-c` | `FileSessionRepository` | `SessionEvents`、`ui.HistoryReplay` | [7](#7-会话持久化与恢复) |
 | 会话管理 /resume /fork | `CodeTuiView.openSessionsPanel` | `SessionCatalog`、`CodingAgent.switchContext`、`FileSessionRepository.fork` | [7](#7-会话持久化与恢复) |
 | 工具体系 | `AgentTools.build` 装饰循环 | `PermissionCallback` → `ToolEventCallback` → `MediaExternalizingCallback` | [8](#8-工具体系) |
@@ -219,7 +220,7 @@ DeepSeek 内部（DeepSeekProvider.chatModel）
 
 ```
 PreflightCompactionAdvisor      HIGHEST + 999    ← 最外层，压缩发生在历史注入之前
-SessionMemoryAdvisor (lib)      HIGHEST + 1000   ← before() 追加 user + 注入历史；after() 落盘 assistant
+SessionMemoryAdvisor (spring-ai-session-advisor) HIGHEST + 1000   ← before() 追加 user + 注入活跃视图；after() 落盘 assistant
 SessionIdStreamGuardAdvisor     HIGHEST + 1001   ← 补一条携 context 的空 assistant，修 OpenAI 空流
 ToolCallingAdvisor (lib)                          ← 装了 ResilientToolCallingManager
 ChatModelStreamAdvisor          LOWEST
@@ -465,11 +466,20 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 - `knownBad` 短路：**绝不重发注定失败的全量**。
 - 三重安全阀（预算 <16k / 块数 >8 / 深度 >4）任一触发落 `localDigest` 纯本地摘要。
 
-**回写形状**：`synthetic UserMessage("[Earlier conversation summary]")` +
-`synthetic AssistantMessage(merged)` + `kept`，经 `replaceEvents` **覆盖写回**——压缩是
-**销毁式**的，`archivedEvents` 从不落库（这也是不挂 `conversation_search` 工具的理由）。
+**回写形状**：策略返回官方六参 `CompactionResult(covered=被摘要替代, pinned=∅, preserved=kept,
+summary=[UserMessage("[Earlier conversation summary]"), AssistantMessage(merged)])`，由
+`DefaultSessionService.compact` 经 `FileSessionRepository.appendEvents(sid, events, expectedVersion)`
+**CAS 追加**一个 `COMPACTION` 边界事件（payload 按 id 列 summary/preserved）+ 两条 synthetic 摘要事件——
+压缩是 **append-only** 的：被覆盖事件原地留在日志里（`EventFilter.all()` 可读），活跃视图
+（`EventFilter.active()` = `CompactionBoundary.project`）只是不再包含它们。`FileSessionRepository` 的
+DTO 有 `eventType/payload` 分支专门落 boundary，重载无损；加载即净化 `SessionEvents.sanitize`
+遇到 boundary 会跳过「折叠连续同角色」（折叠只留首条 id，会打断边界的 id 引用）。
+被覆盖的原文由主 agent 的 `conversation_search` 工具召回（见 [8.1](#81-内置工具清单)）。
+`replaceEvents`（`HistoryRewritingRepository`）仍保留给一组修复性改写（裁悬空 tool_calls / 删孤儿 /
+外置文件内容 / 折尾部 user / 插话与 goal 标记的中段插入），它们都在**全日志**上做手术、不碰
+user/assistant 文本，召回不受影响。设计稿：[2026-12-16 session-recall](../../docs/superpowers/specs/2026-12-16-code-tui-session-recall-design.md)。
 
-`MediaReferencePreservingCompactionStrategy` 从 `archivedEvents`（**不是** `request.events()`，
+`MediaReferencePreservingCompactionStrategy` 从 `coveredEvents`（**不是** `request.events()`，
 否则清单随每次压缩膨胀）逐字捞 `<file_reference>`，渲成「会话附件清单」插到**最前**并打
 `SYNTHETIC_KEY`（不打会成为「最后一条非合成 UserMessage」把视觉兑现锚点带偏）。保留最近 20 条，
 超出**如实说明丢了多少**；计数原样透传，不编造。
@@ -485,6 +495,9 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 - 落盘范式照 `JdbcSessionRepository`：assistant 的 tool_calls 拆 `ToolCallDto`，
   tool 结果拆 `ToolResponseDto`。**原子写**（tmp + `ATOMIC_MOVE`，不支持则降级），
   IO 失败只 `log.warn`、**绝不写 stdout**（会撕 TUI）。
+- 非 MESSAGE 事件（压缩 `COMPACTION` 边界：`eventType` + `payload`、无消息）有独立落盘分支，
+  旧文件这两个字段为 null 即普通消息事件、零迁移。日志是 append-only 的：`appendEvent` /
+  `appendEvents(CAS)` 只追加，压缩不删被覆盖事件，文件随会话只增不减（与官方 JDBC 仓库同理，靠 TTL）。
 - **惰性加载**：构造函数不扫盘，各读写方法 `computeIfAbsent(sid, this::loadFromDisk)`。
   默认启动（新 id）根本不碰盘；坏文件 WARN 后视为不存在。
 - **加载即净化**：`loadFromDisk` 末尾跑 `SessionEvents.sanitize`，三遍纯函数流水线，
@@ -575,14 +588,16 @@ sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionR
 | `Task` `ParallelTasks` | `ReloadableSubagentTool` 代理 → `SubagentTool` | `ParallelTasks` 仅主 agent；specs = 内置 4 + 六层目录自定义（见 [12](#12-子-agent)），`/reload` 热重载 |
 | `TaskOutput` `ListTasks` | `background.BackgroundTaskTool` / `BackgroundTaskListTool` | 仅主 agent |
 | `ExitPlanMode` | `PlanApprovalBridge.exitPlanModeTool` | 仅主 agent |
+| `conversation_search` | 官方 `SessionRecallTools`（`spring-ai-session`） | 仅主 agent；按关键词搜**全日志**（含被压缩覆盖、已不在活跃视图的事件），`EventQuery` 只匹配消息 text、子串、忽略大小写，tool 结果搜不到；从 toolContext 读 `chat_memory_conversation_id`（`CodingAgent.submit` 放入，`SessionMemoryAdvisor` 不写 toolContext）；权限 INTERNAL |
 
 组装形状：`rawTools` → `ToolCallbacks.from` → 追加 todo/skill/brave → 装饰循环 → `decorated[]` →
-`toolsWithTask = decorated + memory + 5` → `.defaultTools(...)`。
-**尾部 5 个下标是硬编码相对偏移**，加工具漏改下标不会编译失败，只会让某个工具静默变 null。
+`toolsWithTask = decorated + memory + 6` → `.defaultTools(...)`。
+**尾部 6 个下标是硬编码相对偏移**，加工具漏改下标不会编译失败，只会让某个工具静默变 null
+（`ToolRegistryCompletenessTest` 双向比对 + `AgentSessionRecallToolTest` 主/子 agent 工具集断言兜底）。
 
 **MCP 工具刻意不进 `defaultTools`**：主 agent 每回合 `.tools(mcpRegistry.activeTools())` 快照注入，
 子 agent 经 `SubagentRunner.effectiveTools` 拼接。子 agent 拿到的 `decoratedList` **不含**
-记忆工具与上表标「仅主 agent」的 5 个，因此不能递归 fan-out。
+记忆工具与上表标「仅主 agent」的 6 个，因此不能递归 fan-out。
 
 ### 8.2 装饰链
 

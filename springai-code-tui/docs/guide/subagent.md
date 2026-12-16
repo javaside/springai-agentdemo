@@ -39,8 +39,9 @@
 本身（含 classpath 里的定义文件）不变。
 
 装配点在 `AgentTools.build`：`SubagentRunner` 复用主 agent 的已装饰工具列表；
-`TaskOutput` / `ListTasks` / 记忆工具 / `ExitPlanMode` **刻意不进**这份列表——
-子 agent 没有自己的后台任务，也不该替用户写记忆、交计划。
+`TaskOutput` / `ListTasks` / 记忆工具 / `ExitPlanMode` / `conversation_search` **刻意不进**这份列表——
+子 agent 没有自己的后台任务，也不该替用户写记忆、交计划；会话召回搜的是主会话的日志，子 agent 的
+toolContext 里没有会话 id，挂了也只会得到「unavailable」。
 
 ## 3. 定义：agents/*.md
 

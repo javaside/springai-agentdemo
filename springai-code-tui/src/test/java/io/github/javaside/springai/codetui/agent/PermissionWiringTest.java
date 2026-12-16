@@ -30,6 +30,7 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.session.tool.SessionRecallTools;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import reactor.core.publisher.Flux;
@@ -364,6 +365,26 @@ class PermissionWiringTest {
 
         assertEquals(1L, toolContextTurnId(model.await(0)),
                 "submit 没把 turnId 放进 toolContext：所有 ASK 都会被 ConversationState 当迟到请求 DENY");
+    }
+
+    @Test
+    @DisplayName("CodingAgent.submit 把会话 id 以 SESSION_ID_CONTEXT_KEY 放进真实 Prompt 的 toolContext（conversation_search 的读位）")
+    void submitCarriesSessionIdContextKeyForRecall() throws Exception {
+        CapturingModel model = new CapturingModel();
+        ChatClient client = ChatClient.builder(model).build();
+        CodingAgent agent = new CodingAgent(providers(), Map.of("deepseek", client),
+                new StubListener(), "sid", new AtomicLong(),
+                null, null, null, List.of(), null, null, null, null, null, null);
+
+        agent.submit("hi");
+
+        Prompt prompt = model.await(0);
+        assertInstanceOf(ToolCallingChatOptions.class, prompt.getOptions(),
+                "Prompt options 不是 ToolCallingChatOptions，toolContext 根本不会被带上");
+        Map<String, Object> ctx = ((ToolCallingChatOptions) prompt.getOptions()).getToolContext();
+        assertEquals("sid", ctx.get(SessionRecallTools.SESSION_ID_CONTEXT_KEY),
+                "toolContext 缺 chat_memory_conversation_id：SessionMemoryAdvisor 只写 advisor context 不写 toolContext，"
+                        + "conversation_search 读不到会话 id 会恒返回 unavailable。实际=" + ctx);
     }
 
     @Test
