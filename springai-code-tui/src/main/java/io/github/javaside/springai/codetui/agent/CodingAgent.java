@@ -634,6 +634,10 @@ public final class CodingAgent implements SubmitHandler {
                     .toolContext(Map.of(
                             "turnId", turnId,
                             ToolEventCallback.SESSION_ID_KEY, sidSnapshot,
+                            // 会话召回工具（conversation_search）的读位：它只从 ToolContext 取 chat_memory_conversation_id，
+                            // 缺了恒返回 unavailable。SessionMemoryAdvisor 只写 advisor context 不写 toolContext（官方靠
+                            // SessionTurnAdvisor 搬这一道，本项目不用它），故在此与下方 advisors param 同键同值地放一份。
+                            SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, sidSnapshot,
                             MediaExternalizingCallback.CAPABILITIES_KEY, capabilities))   // 冻结「发起本回合的模型」能力
                     // 会话记忆键：SessionMemoryAdvisor 按此解析/自动创建会话（值即 chat_memory_conversation_id）
                     .advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, sidSnapshot))
