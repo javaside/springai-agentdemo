@@ -116,11 +116,13 @@ import java.util.List;
  * {@link MediaReferencePreservingCompactionStrategy}，把被摘要掉的图片引用逐字捞回来（否则 sha 路径
  * 一被 LLM 改写，图就再也寻址不到）。装配见 {@link #autoCompaction} / {@link #manualCompaction}。
  *
- * <p><b>为何不挂 conversation_search 工具</b>：2.1.0 官方 append-only 下被覆盖事件<b>确实留在日志里</b>
- * （{@code SessionRepository.searchEvents} 也覆盖全日志），挂上它技术上可搜回老原文。但本项目主链路是
- * 本地单文件会话（FileSessionRepository），advisor 每回合注入的是活跃视图，工具搜索的全日志对「当前
- * 回合该看什么」的边际价值低于其上下文成本；要真正利用全日志检索需配 JDBC 仓库 + eventFilter 约束，
- * 非本类目标，遂不注册。
+ * <p><b>会话召回（conversation_search）</b>：挂官方 {@link SessionRecallTools}。压缩是 append-only 的——
+ * 被摘要覆盖的事件原地留在日志里（{@code EventFilter.all()} 可读），这个工具让模型把已不在上下文里的原文
+ * 按关键词搜回来（{@code SessionRepository.searchEvents} 搜的就是全日志）。它的边界：只匹配消息 text、
+ * 纯子串、忽略大小写，tool 结果的数据在 {@code responses[]} 里搜不到；每页 ≤100、最多翻到第 1000 个匹配。
+ * 仅主 agent 装配（子 agent 无会话记忆，toolContext 里没有会话 id，挂了恒返回 unavailable）。
+ * 曾以「本地单文件、全日志检索边际价值低于成本」为由不挂——那是 2.1 迁移前「压缩销毁式、日志里根本没有原文」
+ * 时的判断，迁移后前提已变。
  *
  * <p><b>turnId 走 ThreadLocal</b>：TodoWriteTool 的 todoEventHandler 只收 {@link Todos}、拿不到 turnId，
  * 而 handler 是在工具 call 内<b>同线程同步</b>触发的，所以直接读
