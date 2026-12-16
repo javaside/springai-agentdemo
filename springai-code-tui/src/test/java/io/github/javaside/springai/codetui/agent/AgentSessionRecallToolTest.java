@@ -5,14 +5,25 @@ import io.github.javaside.springai.codetui.agent.llm.ProviderRegistry;
 import io.github.javaside.springai.codetui.agent.permission.ToolCategory;
 import io.github.javaside.springai.codetui.agent.permission.ToolRegistry;
 import io.github.javaside.springai.codetui.agent.tools.PermissionCallback;
+import io.github.javaside.springai.codetui.agent.tools.ToolEventCallback;
 import io.github.javaside.springai.codetui.ui.ConversationState;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.session.CreateSessionRequest;
+import org.springframework.ai.session.EventFilter;
+import org.springframework.ai.session.SessionEvent;
+import org.springframework.ai.session.SessionService;
+import org.springframework.ai.session.compaction.CompactionResult;
+import org.springframework.ai.session.tool.SessionRecallTools;
 import org.springframework.ai.tool.ToolCallback;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,12 +38,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 主 agent 工具集里有它、子 agent 没有它（子 agent 无会话记忆，挂了恒返回 unavailable）、
  * 权限登记表把它判为 INTERNAL（不登记落 UNKNOWN → DEFAULT 档每次召回都弹审批）、
  * 且与其它主 agent 专属工具同样被两层装饰（ToolEventCallback 是 turnId 的来源）。
+ * 末尾一条端到端守卫：拿<b>装配出来、装饰之后</b>的那个 ToolCallback，在真 SessionService +
+ * FileSessionRepository 上压缩一次，再召回被覆盖的事件——整条链（权限层放行 → 事件层 →
+ * 官方工具 → 仓库 → 边界投影 → EventQuery）任一环坏了都红。
  *
  * <p>设计稿：{@code docs/superpowers/specs/2026-12-16-code-tui-session-recall-design.md}。
  */
 class AgentSessionRecallToolTest {
 
     static final String RECALL = "conversation_search";
+
+    /** 探针词：大写写进搜索、原文小写——顺带钉住「忽略大小写」。 */
+    private static final String PROBE = "zqx-recall-probe";
 
     private static ProviderRegistry dummyRegistry() {
         return new ProviderRegistry(List.of(new DeepSeekProvider("fake-key")));
@@ -74,5 +91,41 @@ class AgentSessionRecallToolTest {
         ToolCallback t = RuntimeToolSet.toolsOf(rt).get(RECALL);
         assertInstanceOf(PermissionCallback.class, t,
                 "召回工具必须走与 TaskOutput / ListTasks 相同的装饰链：ToolEventCallback 提供 turnId，PermissionCallback 过权限层");
+    }
+
+    @Test
+    @DisplayName("端到端：装配出的 conversation_search 能召回被压缩覆盖、已不在活跃视图里的事件")
+    void recallFindsEventCoveredByCompaction(@TempDir Path root) {
+        AgentTools.AgentRuntime rt = AgentTools.build(dummyRegistry(), root, new ConversationState());
+        SessionService sessions = rt.sessionService();
+        String sid = "recall-e2e";
+        sessions.create(CreateSessionRequest.builder().id(sid).build());
+        sessions.appendEvent(SessionEvent.builder().sessionId(sid).message(new UserMessage("m1 " + PROBE)).build());
+        sessions.appendEvent(SessionEvent.builder().sessionId(sid).message(new UserMessage("m2")).build());
+        sessions.appendEvent(SessionEvent.builder().sessionId(sid).message(new UserMessage("m3")).build());
+        sessions.appendEvent(SessionEvent.builder().sessionId(sid).message(new UserMessage("m4")).build());
+        // 前两条被摘要覆盖（m1 含探针），后两条保留。
+        sessions.compact(sid, r -> true, req -> new CompactionResult(
+                req.events().subList(0, 2), List.of(), req.events().subList(2, 4),
+                List.of(new AssistantMessage("summary")), 100, "e2e"));
+
+        // 前提：探针确实已不在活跃视图（否则「召回得到」证明不了什么），但仍在全日志里。
+        assertTrue(sessions.getEvents(sid, EventFilter.active()).stream()
+                .noneMatch(e -> e.hasMessage() && e.getMessage().getText().contains(PROBE)));
+        assertTrue(sessions.getEvents(sid, EventFilter.all()).stream()
+                .anyMatch(e -> e.hasMessage() && e.getMessage().getText().contains(PROBE)));
+
+        ToolCallback recall = RuntimeToolSet.toolsOf(rt).get(RECALL);
+        // 入参名按 schema 实测：query / match / page（library 侧 -parameters 保留的名字）。
+        String out = recall.call("{\"query\":\"" + PROBE.toUpperCase() + "\",\"match\":\"any\"}",
+                new ToolContext(Map.of(
+                        ToolEventCallback.TURN_ID_KEY, 1L,
+                        SessionRecallTools.SESSION_ID_CONTEXT_KEY, sid)));
+
+        assertFalse(out.startsWith("Error"), "召回不应报错，实际=" + out);
+        assertTrue(out.contains("\"results\"") && out.contains("\"type\":\"user\""),
+                "返回应是官方 JSON 形状 {results:[{timestamp,type,text}]}，实际=" + out);
+        assertTrue(out.contains(PROBE), "应召回被覆盖的 m1 原文（忽略大小写匹配），实际=" + out);
+        assertFalse(out.contains("\"m2\""), "m2 虽也被覆盖但不含探针，不该出现在结果里，实际=" + out);
     }
 }
