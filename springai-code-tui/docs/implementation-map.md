@@ -588,7 +588,7 @@ sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionR
 | `Task` `ParallelTasks` | `ReloadableSubagentTool` 代理 → `SubagentTool` | `ParallelTasks` 仅主 agent；specs = 内置 4 + 六层目录自定义（见 [12](#12-子-agent)），`/reload` 热重载 |
 | `TaskOutput` `ListTasks` | `background.BackgroundTaskTool` / `BackgroundTaskListTool` | 仅主 agent |
 | `ExitPlanMode` | `PlanApprovalBridge.exitPlanModeTool` | 仅主 agent |
-| `conversation_search` | 官方 `SessionRecallTools`（`spring-ai-session`） | 仅主 agent；按关键词搜**全日志**（含被压缩覆盖、已不在活跃视图的事件），`EventQuery` 只匹配消息 text、子串、忽略大小写，tool 结果搜不到；从 toolContext 读 `chat_memory_conversation_id`（`CodingAgent.submit` 放入，`SessionMemoryAdvisor` 不写 toolContext）；权限 INTERNAL |
+| `conversation_search` | 官方 `SessionRecallTools`（`spring-ai-session`） | 仅主 agent；按关键词搜**全日志**（含被压缩覆盖、已不在活跃视图的事件），`EventQuery` 只匹配消息 text、子串、忽略大小写（只保证 ASCII 字母），tool 结果和摘要事件（synthetic）本身搜不到；从 toolContext 读 `chat_memory_conversation_id`（`CodingAgent.submit` 放入，`SessionMemoryAdvisor` 不写 toolContext）；权限 INTERNAL；「什么时候该想起它」由系统提示词工作方式段的一条纪律提示（`AgentToolsSystemPromptTest` 钉住） |
 
 组装形状：`rawTools` → `ToolCallbacks.from` → 追加 todo/skill/brave → 装饰循环 → `decorated[]` →
 `toolsWithTask = decorated + memory + 6` → `.defaultTools(...)`。

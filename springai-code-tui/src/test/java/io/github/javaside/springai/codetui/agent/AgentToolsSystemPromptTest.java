@@ -130,4 +130,39 @@ class AgentToolsSystemPromptTest {
         assertTrue(prompt.contains("流空闲超时"),
                 "分批纪律须写明原因（巨型工具调用参数在聚齐前对下游不可见，超流空闲超时会被误杀）");
     }
+
+    /**
+     * 会话召回指引：{@code conversation_search} 是官方工具，描述里只讲「怎么搜」，没讲「什么时候该想起它」。
+     * 压缩是 append-only 的，被压掉的原文搜得回来，但模型上下文里没有它时，默认反应是答「记不得了」或凭印象编——
+     * 这条纪律把「用户提到更早的内容而上下文里没有 → 先搜再答」钉进系统提示词。本用例钉住它不被误删。
+     */
+    @Test
+    @DisplayName("系统提示词含会话召回指引（上下文里没有的更早内容先用 conversation_search 搜回来再答）")
+    void systemPromptCarriesRecallGuidance() {
+        CapturingModel model = new CapturingModel();
+        AgentTools.AgentRuntime rt = AgentTools.build(
+                new ProviderRegistry(List.of(new StubProvider("stub", "stub-model", model))),
+                root, new StubListener());
+
+        RuntimeException failure = null;
+        try {
+            rt.client().prompt().user("hi")
+                    .advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "prompt-recall-test"))
+                    .call().content();
+        } catch (RuntimeException ex) {
+            failure = ex;
+        }
+
+        assertFalse(model.systemTexts.isEmpty(),
+                "系统提示词必须渲染到模型请求里；请求未到达桩模型，异常=" + failure);
+        String prompt = model.systemTexts.get(0);
+        // 不能只断言含 "conversation_search"：环境信息里的 <git_status> 带最近提交标题，仓库里一旦有提交提到这个词，
+        // 断言就会被 git log 蒙混过关（实测：2af7e5d6 的标题就含它）。断言只可能来自这条指引的整句。
+        assertTrue(prompt.contains("先用 conversation_search 按关键词把原文搜回来"),
+                "系统提示词须写明：上下文里没有的更早内容先用 conversation_search 搜回来——工具描述不会告诉模型「什么时候该想起它」");
+        assertTrue(prompt.contains("多半是被压缩了"),
+                "须写明原因：上下文里没有的更早内容多半是被压缩了，不是用户没说过");
+        assertTrue(prompt.contains("搜不到就直说没找到"),
+                "须写明搜不到时的行为：直说没找到，不凭印象编、不直接答「记不得了」");
+    }
 }
