@@ -7,6 +7,7 @@
 [![Java](https://img.shields.io/badge/Java-17%2B-orange)](https://adoptium.net/)
 
 **[⬇️ 下载 code-tui](https://github.com/javaside/springai-agentdemo/releases/latest)** ·
+[🎬 视频教程](https://www.douyin.com/video/7579433418027453723) ·
 [变更日志](CHANGELOG.md) ·
 [参与贡献](CONTRIBUTING.md) ·
 [安全策略](SECURITY.md)
@@ -46,6 +47,9 @@
 > 预期投入：第 1–5 步每步半天左右（第 1 步最长，7 个示例 + 首次启动下载 90MB 模型；第 5 步八课约两小时，不需要 API key）；
 > API 费用预计在个位数人民币（示例 prompt 都很短）。**第 6 步例外**：默认模型偏强推理、加上子 Agent
 > 并发，重度使用一天的花费是几十元量级——可在 `/model` 切换更便宜的模型、用 `/context` 盯用量。
+>
+> 🎬 **视频教程**：[大模型应用开发，Spring AI 设计原理——从设计原理到实战代码手把手入门 Spring AI 大模型开发](https://www.douyin.com/video/7579433418027453723)
+> （抖音 @程序员上海哥）——本项目作者录制的 Spring AI 视频课程，从设计原理讲到实战代码，可与下方六步路线搭配观看。
 
 ### 第 1 步 · springai-core-demo —— 学会「跟模型说话」
 
