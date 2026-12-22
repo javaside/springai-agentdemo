@@ -37,4 +37,14 @@ class ProviderCapabilitiesTest {
         assertFalse(new OpenAiProvider("sk-fake").capabilities("gpt-5.6-sol").supportsVideoInput(),
                 "本期不投递视频");
     }
+
+    /** Gemini：内置模型多模态输入；名单外的 id（含同前缀的 embedding）一律判不支持——判错方向必须安全。 */
+    @Test
+    void geminiReportsImageSupportForKnownModelsOnly() {
+        LlmProvider p = new GeminiProvider("k");
+        assertTrue(p.capabilities("gemini-3.8-flash").supportsImageInput(), "gemini-3.8-flash 应支持视觉");
+        assertTrue(p.capabilities("gemini-4-carbon").supportsImageInput(), "gemini-4-carbon 应支持视觉");
+        assertFalse(p.capabilities("gemini-embedding-2").supportsImageInput(), "同前缀的嵌入模型不是视觉模型");
+        assertFalse(p.capabilities("gemini-3.8-flash").supportsVideoInput(), "本期不投递视频，即便模型本身支持");
+    }
 }

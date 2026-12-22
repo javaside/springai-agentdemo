@@ -3,6 +3,8 @@ package io.github.javaside.springai.codetui.agent.llm;
 import io.github.javaside.springai.codetui.agent.thinking.ThinkingConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.anthropic.AnthropicChatOptions;
+import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
+import org.springframework.ai.google.genai.common.GoogleGenAiThinkingLevel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 
 import java.util.List;
@@ -244,5 +246,44 @@ class ProviderThinkingOptionsTest {
         assertTrue(new QwenProvider("k", null, "private-qwen").thinkingCapabilities("private-qwen").configurable());
         assertTrue(new ZhipuProvider("k", null, "private-glm").thinkingCapabilities("private-glm").configurable());
         assertTrue(new AnthropicProvider("k", null, "private-claude").thinkingCapabilities("private-claude").configurable());
+    }
+
+    /**
+     * Gemini 3/4 思考恒开（官方思考指南：没有 off 档，minimal 只是「近关」）→ supportsDisable 恒 false。
+     * 档位取官方表的原生名：helium / 3.5-flash-lite 多一档 minimal，其余与未知模型保守给 low/medium/high。
+     */
+    @Test
+    void gemini_thinkingCapabilities_perModelEffortAndNeverDisable() {
+        GeminiProvider provider = new GeminiProvider("k");
+        assertEquals(List.of("low", "medium", "high"), provider.thinkingCapabilities("gemini-3.8-flash").effortValues());
+        assertEquals(List.of("low", "medium", "high"), provider.thinkingCapabilities("gemini-4-carbon").effortValues());
+        assertEquals(List.of("low", "medium", "high"), provider.thinkingCapabilities("gemini-4-neon").effortValues());
+        assertEquals(List.of("minimal", "low", "medium", "high"), provider.thinkingCapabilities("gemini-helium").effortValues());
+        assertEquals(List.of("minimal", "low", "medium", "high"), provider.thinkingCapabilities("gemini-3.5-flash-lite").effortValues());
+        assertEquals(List.of("low", "medium", "high"),
+                new GeminiProvider("k", null, "my-gemini").thinkingCapabilities("my-gemini").effortValues());
+        for (String id : List.of("gemini-3.8-flash", "gemini-helium", "my-gemini")) {
+            assertTrue(provider.thinkingCapabilities(id).configurable(), id);
+            assertFalse(provider.thinkingCapabilities(id).supportsDisable(), id + "：Gemini 3/4 思考恒开，minimal 不是关");
+        }
+    }
+
+    @Test
+    void gemini_optionsThinking_defaultLeavesLevelNullAndEffortMapsToLevel() {
+        GeminiProvider provider = new GeminiProvider("k");
+        assertNull(((GoogleGenAiChatOptions) provider.options("gemini-3.8-flash", ThinkingConfig.defaults())).getThinkingLevel(),
+                "DEFAULT 不设 thinkingLevel，走模型默认档");
+        assertEquals(GoogleGenAiThinkingLevel.HIGH,
+                ((GoogleGenAiChatOptions) provider.options("gemini-3.8-flash", ThinkingConfig.enabledEffort("high"))).getThinkingLevel());
+        assertEquals(GoogleGenAiThinkingLevel.MINIMAL,
+                ((GoogleGenAiChatOptions) provider.options("gemini-3.5-flash-lite", ThinkingConfig.enabledEffort("minimal"))).getThinkingLevel());
+        assertEquals("gemini-3.8-flash",
+                ((GoogleGenAiChatOptions) provider.options("gemini-3.8-flash", ThinkingConfig.enabledEffort("high"))).getModel(),
+                "带思考配置的 options 同样必须显式带 model");
+        assertThrows(IllegalArgumentException.class, () -> provider.options("gemini-3.8-flash", ThinkingConfig.disabled()));
+        assertThrows(IllegalArgumentException.class, () -> provider.options("gemini-3.8-flash", ThinkingConfig.enabledEffort("minimal")),
+                "3.8-flash 对 minimal 直接报错（官方模型页）");
+        // xhigh：Gemini 4 官方支持，但 Spring AI 2.1.1 的 GoogleGenAiThinkingLevel 没有该值 → 不暴露
+        assertThrows(IllegalArgumentException.class, () -> provider.options("gemini-4-neon", ThinkingConfig.enabledEffort("xhigh")));
     }
 }

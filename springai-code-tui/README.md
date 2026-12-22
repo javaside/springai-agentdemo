@@ -1,6 +1,6 @@
 # springai-code-tui
 
-基于 Spring AI 2.0 和 [TamboUI](https://github.com/tamboui/tamboui) 的命令行编码智能体。它可以在终端中读写代码、运行命令、调用子 agent，并支持 DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI 和 OpenCode Go。
+基于 Spring AI 2.0 和 [TamboUI](https://github.com/tamboui/tamboui) 的命令行编码智能体。它可以在终端中读写代码、运行命令、调用子 agent，并支持 DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI、Google Gemini 和 OpenCode Go。
 
 ## 快速开始（下载发布包）
 
@@ -118,7 +118,7 @@ export DEEPSEEK_API_KEY=你的key
 
 | 类别 | 能力 |
 |------|------|
-| 模型与 provider | DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI、OpenCode Go；`/model` 运行时切换，选择按项目记忆在 `.codetui/model.json` |
+| 模型与 provider | DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI、Google Gemini、OpenCode Go；`/model` 运行时切换，选择按项目记忆在 `.codetui/model.json` |
 | 编码与联网工具 | 文件读写、Shell、Grep/Glob、任务计划、网页抓取、博查中文搜索、Brave 英文搜索、智谱联网搜索（按次计费，`ZHIPU_SEARCH_ENABLED=0` 可关）、DeepSeek 联网搜索（按次计费，`DEEPSEEK_SEARCH_ENABLED=0` 可关）、向用户提问 |
 | 权限与安全 | 有副作用的调用执行前审批；`Shift+Tab` 切换默认、自动接受编辑、计划、跳过权限检查四种模式 |
 | 子 agent 与计划 | `Task`、`ParallelTasks`、后台任务、计划面板和任务面板；自定义子 agent——往六层约定目录（如 `<root>/.codetui/agents/reviewer.md`）放一个 .md 即新增或覆盖内置，`/reload` 即时生效 |
@@ -170,6 +170,7 @@ DEEPSEEK_API_KEY=你的key
 # DASHSCOPE_API_KEY=你的key
 # ANTHROPIC_API_KEY=你的key
 # OPENAI_API_KEY=你的key
+# GEMINI_API_KEY=你的key        # Gemini 走原生 API；国内直连不通时另配 GEMINI_PROXY 或中转 GEMINI_BASE_URL
 # OPENCODE_GO_API_KEY=你的key
 ```
 

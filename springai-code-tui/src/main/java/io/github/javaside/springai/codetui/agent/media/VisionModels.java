@@ -36,6 +36,10 @@ public final class VisionModels {
                                                //   精确到 glm-5.4——glm-5.3 仍是纯文本，宽前缀会误伤
             "glm-5.3-flash",                   // ★ 2026-08-26 上线，GLM-5 系首个原生多模态（注意：glm-5.3 本身仍是纯文本）
             "glm-5v",                          // ★ GLM-5V 系（2026-04 GLM-5V-Turbo，多模态 Coding 基座）
+            // ★ Gemini 五个内置模型（2026-12-22 官方模型页核实均为多模态输入：Gemini 4 系文本/图像/音频/视频/文档，
+            //   3.8-flash 文本/图像/视频/音频/PDF）。刻意用精确 id 而不是宽前缀 "gemini-"：embedding
+            //   （gemini-embedding-2）、TTS、Live 都共用这个前缀，宽前缀会把它们误判成视觉模型。
+            "gemini-3.8-flash", "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite",
             "deepseek-flash",                  // ★ DeepSeek 现役视觉模型（2026-09-21 改名：原
                                                //   flash + flash-vision 合并为 deepseek-flash，官方
                                                //   模型表标「图像理解 支持」）

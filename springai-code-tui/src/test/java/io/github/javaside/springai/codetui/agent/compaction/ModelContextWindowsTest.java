@@ -79,4 +79,14 @@ class ModelContextWindowsTest {
         assertEquals(1_050_000L, windows.resolve("openai", "gpt-6.1-sol"));
         assertEquals(1_050_000L, windows.resolve("openai", "gpt-6-luna"));
     }
+
+    /** Gemini（官方模型页 2026-12-22 核实）：五个内置模型均 1,048,576；未核实的 3.6-flash 落保守兜底而不是猜。 */
+    @Test
+    void geminiWindowsAreBuiltIn() {
+        for (String id : new String[]{"gemini-3.8-flash", "gemini-4-carbon", "gemini-4-neon", "gemini-helium",
+                "gemini-3.5-flash-lite"}) {
+            assertEquals(1_048_576L, windows.resolve("gemini", id), id);
+        }
+        assertEquals(128_000L, windows.resolve("gemini", "gemini-3.6-flash"), "未核实的模型落 128K 保守兜底");
+    }
 }

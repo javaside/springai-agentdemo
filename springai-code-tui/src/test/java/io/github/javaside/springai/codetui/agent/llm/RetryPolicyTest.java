@@ -1,5 +1,6 @@
 package io.github.javaside.springai.codetui.agent.llm;
 
+import com.google.genai.errors.ApiException;
 import com.openai.errors.BadRequestException;
 import com.openai.errors.InternalServerException;
 import com.openai.errors.RateLimitException;
@@ -207,6 +208,35 @@ class RetryPolicyTest {
         RuntimeException cancelled = new RuntimeException("outer", new CancellationException());
         cancelled.getCause().initCause(sdkServerException(503));
         assertFalse(RetryPolicy.shouldRetry(cancelled), "取消优先短路，绝不重试");
+    }
+
+    // ---- Gemini 原生模块（spring-ai-google-genai）----
+
+    /**
+     * 模块把 SDK 的 {@code ApiException} 包成 {@code RuntimeException("Failed to generate content", e)}，
+     * 既不是 WCRE 也不是 OpenAIServiceException——没有专门分支时 429/5xx 会被当确定性失败直接杀回合。
+     */
+    @Test
+    void geminiApiException_429And5xxAreTransient() {
+        assertTrue(RetryPolicy.shouldRetry(geminiWrapped(429)), "429 限流必须瞬态重试");
+        assertTrue(RetryPolicy.shouldRetry(geminiWrapped(500)));
+        assertTrue(RetryPolicy.shouldRetry(geminiWrapped(503)), "503 过载必须瞬态重试");
+        assertTrue(RetryPolicy.shouldRetry(new RuntimeException("outer", geminiWrapped(503))),
+                "cause 链更深处也要认得出");
+    }
+
+    /** 红线与 OpenAI 分支同口径：400/401/403/404 是确定态，重试只会更慢更花钱。 */
+    @Test
+    void geminiApiException_other4xxAreRedLine() {
+        assertFalse(RetryPolicy.shouldRetry(geminiWrapped(400)));
+        assertFalse(RetryPolicy.shouldRetry(geminiWrapped(401)));
+        assertFalse(RetryPolicy.shouldRetry(geminiWrapped(403)));
+        assertFalse(RetryPolicy.shouldRetry(geminiWrapped(404)));
+    }
+
+    /** 模块的真实包装形状：RuntimeException("Failed to generate content", ApiException)。 */
+    private static RuntimeException geminiWrapped(int code) {
+        return new RuntimeException("Failed to generate content", new ApiException(code, "STATUS", "err"));
     }
 
     // ---- 指数退避（attempt 为 1 基尝试序号：第 n 次尝试失败后的退避）----

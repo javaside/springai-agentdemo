@@ -4,6 +4,7 @@ import io.github.javaside.springai.codetui.agent.AgentTools;
 import io.github.javaside.springai.codetui.agent.llm.AnthropicProvider;
 import io.github.javaside.springai.codetui.agent.CodingAgent;
 import io.github.javaside.springai.codetui.agent.llm.DeepSeekProvider;
+import io.github.javaside.springai.codetui.agent.llm.GeminiProvider;
 import io.github.javaside.springai.codetui.agent.llm.LlmProvider;
 import io.github.javaside.springai.codetui.agent.llm.LlmTimeouts;
 import io.github.javaside.springai.codetui.agent.llm.ModelPreference;
@@ -221,10 +222,10 @@ public class CodeTuiApplication {
             // 无 key 且 --resume/-c 冲突的机器上报错先后翻转、无 key 机器也会先扫会话目录；两者都以退出收场，无害。
             if (tuiMode) {
                 System.out.println("⚠️  未检测到任何可用大模型 key。请至少配置一个：" +
-                        "DEEPSEEK_API_KEY / ZHIPU_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / OPENCODE_GO_API_KEY，再运行。");
+                        "DEEPSEEK_API_KEY / ZHIPU_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / OPENCODE_GO_API_KEY，再运行。");
             } else {
                 System.err.println("⚠️  未检测到任何可用大模型 key。请至少配置一个：" +
-                        "DEEPSEEK_API_KEY / ZHIPU_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / OPENCODE_GO_API_KEY，再运行。");
+                        "DEEPSEEK_API_KEY / ZHIPU_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / OPENCODE_GO_API_KEY，再运行。");
             }
             return null;
         }
@@ -365,6 +366,8 @@ public class CodeTuiApplication {
                 wrap(new QwenProvider(env.get("DASHSCOPE_API_KEY"), env.get("DASHSCOPE_BASE_URL"), env.get("DASHSCOPE_MODELS")), usageAccumulator, idleTimeout),
                 wrap(new AnthropicProvider(env.get("ANTHROPIC_API_KEY"), env.get("ANTHROPIC_BASE_URL"), env.get("ANTHROPIC_MODELS")), usageAccumulator, idleTimeout),
                 wrap(new OpenAiProvider(env.get("OPENAI_API_KEY"), env.get("OPENAI_BASE_URL"), env.get("OPENAI_MODELS")), usageAccumulator, idleTimeout),
+                // 直连 provider 排在聚合网关（opencode-go）之前：无偏好时的回退序优先落到原厂。
+                wrap(new GeminiProvider(env.get("GEMINI_API_KEY"), env.get("GEMINI_BASE_URL"), env.get("GEMINI_MODELS"), env.get("GEMINI_PROXY")), usageAccumulator, idleTimeout),
                 wrap(new OpencodeGoProvider(env.get("OPENCODE_GO_API_KEY"), env.get("OPENCODE_GO_BASE_URL"), env.get("OPENCODE_GO_MODELS")), usageAccumulator, idleTimeout)),
                 io.github.javaside.springai.codetui.agent.thinking.ThinkingConfigStore.load(root));
     }

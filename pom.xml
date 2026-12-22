@@ -71,7 +71,7 @@
         <!-- 2.1.0 关键变化：消息 parts 重构（流式 chunk text 永不为 null）、DeepSeek 流式改走
              chatCompletionStreamRaw、session 模块收编官方、ChatMemory 进入废弃期（3.0 移除）。
              升级需同步：springai-code-tui 里两个强绑定的 SDK client 版本。 -->
-        <spring-ai.version>2.1.0</spring-ai.version>
+        <spring-ai.version>2.1.1</spring-ai.version>
         <spring-boot.version>4.2.0</spring-boot.version>
         <!-- 社区项目 spring-ai-agent-utils（提供 SkillsTool 等），0.14.0 起要求 Spring AI 2.1 + Boot 4.2 -->
         <spring-ai-agent-utils.version>0.14.0</spring-ai-agent-utils.version>

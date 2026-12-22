@@ -88,4 +88,20 @@ class VisionModelsTest {
         assertFalse(VisionModels.supportsImage("glm-5-turbo"), "glm-5-turbo");
         assertFalse(VisionModels.supportsImage("glm-5"), "裸 glm-5 不是 glm-5v");
     }
+
+    /**
+     * Gemini 聊天模型都是多模态输入（官方模型页：Gemini 4 系 Text/Image/Audio/Video/文档；
+     * 3.8-flash 文本/图像/视频/音频/PDF）。名单按<b>精确 id</b>——不用宽前缀 {@code gemini-}：
+     * embedding（gemini-embedding-2）、TTS、Live 都共用这个前缀，宽前缀会把它们误判成视觉模型。
+     */
+    @Test
+    void geminiChatModelsSupportImageButNonChatIdsDoNot() {
+        for (String id : java.util.List.of("gemini-3.8-flash", "gemini-4-carbon", "gemini-4-neon", "gemini-helium",
+                "gemini-3.5-flash-lite")) {
+            assertTrue(VisionModels.supportsImage(id), id + " 应支持视觉（官方模型页 2026-12-22 核实）");
+        }
+        assertFalse(VisionModels.supportsImage("gemini-embedding-2"), "名单按精确 id，不按宽前缀 gemini-");
+        assertFalse(VisionModels.supportsImage("gemini-3.6-flash"), "未核实的模型不进名单（GEMINI_MODELS 可配，但视觉判不支持）");
+        assertFalse(VisionModels.supportsImage("gemini-"), "裸前缀本身不是模型");
+    }
 }
