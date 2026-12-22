@@ -16,6 +16,7 @@ package io.github.javaside.springai.codetui.agent.media;
  * <ul>
  *   <li>{@link #DEEPSEEK} —— 本机真机实测（2026-09-21，deepseek-v4-flash-vision-exp）；</li>
  *   <li>{@link #ANTHROPIC} / {@link #OPENAI} / {@link #QWEN} —— 官方文档公式，<b>未实测</b>；</li>
+ *   <li>{@link #GEMINI} —— 官方文档公式（768×768 tile 制），<b>未实测</b>；</li>
  *   <li>{@link #CONSERVATIVE} —— 口径未知者的兜底（智谱官方未公布图像 token 规则、
  *       opencode-go 等网关后面挂的模型混杂），沿用旧公式并保持 1568。</li>
  * </ul>
@@ -162,6 +163,31 @@ public enum ImageProfile {
     },
 
     /**
+     * Gemini：官方 {@code image-understanding} 文档口径（2026-12-22 核实），<b>未实测</b>。
+     *
+     * <p>两边都 ≤384px 的图固定 258 token；更大的图按
+     * {@code crop = floor(min(w,h) / 1.5)} 切成 768×768 的 tile，每 tile 258。
+     * 官方例：960×540 → crop 360 → 3×2 = 6 tile → 1548 token。
+     *
+     * <p><b>长边取 2048 的依据</b>：16:9 截图在 2048×1152 时 crop 恰为 768，每个 tile 原生 1:1 进模型；
+     * 再放大 crop 就超过 768，服务端会把每个 tile <b>缩小</b>进 768×768——多发像素不换细节，只多传字节。
+     * 与 OpenAI / 通义同档，截图小字可读性优先。
+     */
+    GEMINI(2048) {
+        /** 单 tile（或小图整张）的固定 token 数。 */
+        private static final long TILE_TOKENS = 258L;
+        /** 小图阈值：两边都不超过它即按整张一个 tile 计。 */
+        private static final int SMALL_EDGE = 384;
+
+        @Override
+        public long estimateTokens(int width, int height) {
+            if (width <= SMALL_EDGE && height <= SMALL_EDGE) return TILE_TOKENS;
+            long crop = Math.max(1L, (long) (Math.min(width, height) / 1.5));
+            return ceilDiv(width, crop) * ceilDiv(height, crop) * TILE_TOKENS;
+        }
+    },
+
+    /**
      * 口径未知的兜底（网关模型混杂、真实后端不确定）。
      *
      * <p>沿用旧公式 {@code 宽×高/750} 并保持 1568——这里是<b>真的没有依据</b>，
@@ -215,6 +241,7 @@ public enum ImageProfile {
             case "openai" -> OPENAI;
             case "qwen" -> QWEN;
             case "zhipu" -> ZHIPU;
+            case "gemini" -> GEMINI;
             default -> CONSERVATIVE;
         };
     }

@@ -3,6 +3,7 @@ package io.github.javaside.springai.codetui.agent.media;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -193,10 +194,27 @@ class ImageProfileTest {
     void allProfilesReturnSaneValues() {
         for (ImageProfile p : new ImageProfile[]{
                 ImageProfile.DEEPSEEK, ImageProfile.ANTHROPIC, ImageProfile.OPENAI,
-                ImageProfile.QWEN, ImageProfile.CONSERVATIVE}) {
+                ImageProfile.QWEN, ImageProfile.CONSERVATIVE, ImageProfile.GEMINI}) {
             long t = p.estimateTokens(4000, 3000);
             assertTrue(t > 0, "估算必须为正");
             assertTrue(p.maxEdge() > 0, "长边上限必须为正");
         }
+    }
+
+    // ── Gemini：官方文档口径（image-understanding，2026-12-22 核实），未实测 ──
+    //   两边都 ≤384px 的图固定 258 token；更大的图按 crop = floor(min(w,h)/1.5) 切成 768×768 的 tile，
+    //   每 tile 258 token。官方例：960×540 → crop 360 → 3×2 = 6 tile → 1548。
+    //   16:9 截图在 2048 长边（2048×1152，crop 768）仍是 3×2 = 6 tile：再放大只会让每个 tile 被服务端
+    //   缩进 768×768，不多换细节——这就是 maxEdge 取 2048 的依据。
+
+    @Test
+    void geminiUsesTileFormulaFromOfficialDocs() {
+        assertEquals(258L, ImageProfile.GEMINI.estimateTokens(384, 384), "两边都 ≤384：固定 258");
+        assertEquals(258L, ImageProfile.GEMINI.estimateTokens(200, 100), "两边都 ≤384：固定 258（不看面积）");
+        assertEquals(1_548L, ImageProfile.GEMINI.estimateTokens(960, 540), "官方例：crop 360 → 3×2 tile × 258");
+        assertEquals(1_032L, ImageProfile.GEMINI.estimateTokens(500, 500), "crop 333 → 2×2 tile × 258");
+        assertEquals(1_548L, ImageProfile.GEMINI.estimateTokens(2048, 1152), "16:9 在 2048 长边仍是 3×2 tile");
+        assertEquals(2048, ImageProfile.GEMINI.maxEdge());
+        assertSame(ImageProfile.GEMINI, ImageProfile.forProvider("gemini"));
     }
 }

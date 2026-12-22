@@ -13,7 +13,7 @@
 | --- | --- | --- | --- |
 | 启动装配 | `CodeTuiApplication.main` | `AgentTools.build` → `AgentRuntime` | [1](#1-启动与装配) |
 | headless -p | `CodeTuiApplication` 分叉 → `HeadlessRunner` | `HeadlessAgentListener`、`assemble` | [1](#1-启动与装配) |
-| 多模型接入 | `createProviderRegistry` | `ProviderRegistry` + 6 个 `LlmProvider` | [2.1](#21-多-provider-接入) |
+| 多模型接入 | `createProviderRegistry` | `ProviderRegistry` + 7 个 `LlmProvider` | [2.1](#21-多-provider-接入) |
 | `/model` 切换与记忆 | `CodeTuiView.openModelPicker` | `ModelPreference`、`RequestSelection` | [2.2](#22-模型切换与记忆) |
 | 思考/推理档位 | `/model` 二级面板 | `thinking.ThinkingConfigStore` | [2.3](#23-思考推理模式) |
 | 超时与重试 | provider 构造期 | `LlmTimeouts`、`RetryingChatModel` | [2.4](#24-超时重试与容错) |
@@ -88,13 +88,14 @@ stderr），事件经 `HeadlessAgentListener` 处置：进度/工具调用一行
 
 ### 2.1 多 provider 接入
 
-入口 `CodeTuiApplication.createProviderRegistry` → `ProviderRegistry` + 6 个 `LlmProvider` 实现。
+入口 `CodeTuiApplication.createProviderRegistry` → `ProviderRegistry` + 7 个 `LlmProvider` 实现。
 
 列表序即优先级（决定默认激活与旧格式偏好回退）：
-`DeepSeekProvider → ZhipuProvider → QwenProvider → AnthropicProvider → OpenAiProvider → OpencodeGoProvider`。
+`DeepSeekProvider → ZhipuProvider → QwenProvider → AnthropicProvider → OpenAiProvider → GeminiProvider → OpencodeGoProvider`
+（直连 provider 排在聚合网关之前）。
 
 - `available()` 一律是 `!apiKey.isBlank()`；`chatModel()` 懒建 + `volatile` 单例。
-- 底层分两类：原生 SDK（DeepSeek、Anthropic）与 OpenAI 兼容通路（其余四家复用
+- 底层分两类：原生 SDK（DeepSeek、Anthropic、Gemini）与 OpenAI 兼容通路（其余四家复用
   `OpenAiChatModel`，只换 baseUrl；同时装 sync + async client，前者给子 agent 阻塞 `call`）。
 - `ModelOption`(id/label/desc) 是单家清单项，`ProviderModel`(+providerId) 是聚合时钉上归属的条目
   —— DeepSeek 原生与 OpenCode Go 网关都提供同名模型，裸 modelId 会串号。
@@ -108,6 +109,7 @@ stderr），事件经 `HeadlessAgentListener` 处置：进度/工具调用一行
 | Qwen | `QwenSseNormalizingHttpClient` 修流式 tool_calls 的 `"id":""` 空串（不修则一触发工具调用即崩，spring-ai#4629） |
 | Zhipu | baseUrl 必须写到 `/api/paas/v4`；模型名须全小写（大写 404） |
 | Anthropic | `model()` 收 typed 枚举须 `Model.of()`；`max_tokens` 必填，默认与每请求都显式带 8192 |
+| Gemini | `spring-ai-google-genai` 原生模块（不走 OpenAI 兼容层，为了 thought signature 完整回放）；API 版本显式钉 `v1beta`（SDK 默认 v1）、SDK 自带重试关成 1 次（重试只留 `RetryPolicy`）；超时/代理落在自建 OkHttpClient（模块流式阻塞，read 超时必须设；`GEMINI_PROXY` 到 `chatModel()` 才解析，配错不拖崩其他家）；思考不可关、`xhigh` 不暴露；错误是包着 `ApiException` 的 RuntimeException，`RetryPolicy` 沿 cause 链识别；模块丢 `functionResponse.id`，由 `GeminiFunctionResponseIdInterceptor` 在 HTTP 层回填 |
 | OpenCode Go | 聚合网关；实测不可用的模型不下发清单；思考档位按 modelId 逐个实测收录 |
 
 ### 2.2 模型切换与记忆
@@ -133,7 +135,8 @@ stderr），事件经 `HeadlessAgentListener` 处置：进度/工具调用一行
 - 请求期 `effectiveConfig()` 先 `validate`，不兼容则降级 `defaults()` + WARN、**原记录保留**。
 - 各家落法：zhipu `extraBody.thinking.type` + `reasoningEffort`；qwen `enable_thinking` +
   `thinking_budget`；openai/opencode-go `reasoningEffort`（DISABLED → `"none"`）；
-  anthropic `thinkingDisabled/thinkingAdaptive`；**deepseek 无 native 字段**，
+  anthropic `thinkingDisabled/thinkingAdaptive`；gemini `thinkingLevel`（档位取官方原生名
+  minimal/low/medium/high，思考恒开故无 DISABLED）；**deepseek 无 native 字段**，
   返回自有包装 `DeepSeekThinkingChatOptions` 由 HTTP 层改写 body。
 - `DeepSeekThinkingChatOptions` 必须实现 `ToolCallingChatOptions` 而非裸 `ChatOptions`——否则
   `combineWith` 匹配不上任何 Builder，模型与思考配置静默丢失，且 `ToolCallingAdvisor` 整个跳过、

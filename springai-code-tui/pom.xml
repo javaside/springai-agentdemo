@@ -27,6 +27,14 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-openai</artifactId>
         </dependency>
+        <!-- Google Gemini 原生模块（GeminiProvider）：底层 google-genai SDK 2.7.0（要求 Java 17+）。
+             不走 Google 的 OpenAI 兼容端点——那边 thought signature 透传不全、自标 beta，取舍见
+             docs/superpowers/specs/2026-12-22-gemini-provider-design.md §3。
+             传递带入 guava / protobuf / google-auth / Jackson 2（与 Spring AI 2.1 的 Jackson 3 并存）。 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-google-genai</artifactId>
+        </dependency>
         <!-- 官方 SDK 的 okhttp client 模块：直接建带完整 Timeout 的 client（read 可配 + 禁 callTimeout），
              绕过 spring-ai 每请求从 ClientOptions.timeout 重建超时的行为。
              版本必须与 spring-ai 传入的 *-java-core 严格一致（spring-ai-bom 不管这两个 artifact）：

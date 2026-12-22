@@ -50,7 +50,16 @@ public final class ModelContextWindows {
             Map.entry("anthropic:claude-opus-5", 1_000_000L),
             Map.entry("anthropic:claude-fable-5", 1_000_000L),
             Map.entry("anthropic:claude-sonnet-5", 1_000_000L),
-            Map.entry("anthropic:claude-haiku-4-5", 200_000L));
+            Map.entry("anthropic:claude-haiku-4-5", 200_000L),
+            // Gemini 五个内置模型（2026-12-22 官方模型页核实）：3.8-flash 原文 1,048,576 / 输出 65,536；
+            // Gemini 4 系「1M unified tokens」（输入+思考+输出共用）；3.5-flash-lite「1M input tokens」。
+            // gemini-3.6-flash / 3.1-flash-lite 的窗口未在官方页核实，不进表——落 128K 保守兜底，
+            // 用户可经 CODETUI_CONTEXT_WINDOWS 覆盖。
+            Map.entry("gemini:gemini-3.8-flash", 1_048_576L),
+            Map.entry("gemini:gemini-4-carbon", 1_048_576L),
+            Map.entry("gemini:gemini-4-neon", 1_048_576L),
+            Map.entry("gemini:gemini-helium", 1_048_576L),
+            Map.entry("gemini:gemini-3.5-flash-lite", 1_048_576L));
 
     private final Map<String, Long> overrides;
     private final long unknownWindow;

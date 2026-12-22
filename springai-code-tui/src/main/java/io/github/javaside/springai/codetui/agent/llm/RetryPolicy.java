@@ -1,5 +1,6 @@
 package io.github.javaside.springai.codetui.agent.llm;
 
+import com.google.genai.errors.ApiException;
 import com.openai.errors.OpenAIServiceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -319,6 +320,17 @@ public final class RetryPolicy {
                 } else if (code >= 400) {
                     return false;                     // 其余 4xx：红线，同 WCRE 口径
                 }                                    // 3xx 等：落空（既非瞬态也非红线，最终否决）
+            }
+            // Gemini 原生模块（spring-ai-google-genai）：把 SDK 的 ApiException 包成
+            // RuntimeException("Failed to generate content", e)——既不是 WCRE 也不是 OpenAI 系，
+            // 必须沿 cause 链单独认；判据与上面 OpenAI 分支镜像。
+            if (t instanceof ApiException api) {
+                int code = api.code();
+                if (code >= 500 || code == 429) {
+                    transientFailure = true;
+                } else if (code >= 400) {
+                    return false;
+                }
             }
             String msg = t.getMessage();
             if (msg != null) {
