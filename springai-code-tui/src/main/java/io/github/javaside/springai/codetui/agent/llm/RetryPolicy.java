@@ -27,7 +27,9 @@ import java.util.function.Predicate;
  * <p><b>红线（4xx/中断/取消）不动</b>：401/403（欠费、密钥错——重试只会更慢更花钱）、其余 4xx
  * （请求本身有病）、中断/取消（Esc 回合取消的伴生，绝不重试）一律否决。
  *
- * <p><b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。
+ * <p><b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖——唯一例外是失败文案的推导
+ * （{@link #firstNonBlankMessage}，UI 的 {@code ConversationState.formatError} 委托它以保持单一真相源，
+ * 与 ui 依赖 {@code GoalText} 等纯文本助手同例）。
  */
 public final class RetryPolicy {
 
@@ -44,6 +46,13 @@ public final class RetryPolicy {
     static final long MIN_QUOTA_WAIT_MS = 30_000L;
     /** 单层限额等待累计上限（5，同一订阅/call 内<b>累计</b>计数、不因成功重试复位）：防「到点重试→又限额→又等」异常死循环；正常场景等 1 次即成功。L1/L2/子 agent 各自独立计数。 */
     static final int MAX_QUOTA_WAITS = 5;
+
+    /**
+     * 不含任何根因信息的「包装文案」白名单（取失败文案时穿透，见 {@link #firstNonBlankMessage}）。
+     * 只收框架自己写死的固定串——各家的真实错误文案永远不进这里。
+     */
+    private static final java.util.Set<String> CONTENT_FREE_MESSAGES =
+            java.util.Set.of("Failed to generate content");   // spring-ai-google-genai 2.1.1 的包装话
 
     /**
      * 测试钩子：仅作用于 {@link #backoffRetry} 里 {@code Mono.delay} 的<b>实际</b>睡眠毫秒（默认恒等）。
@@ -346,18 +355,42 @@ public final class RetryPolicy {
 
     /**
      * 失败文案的根因推导（唯一真相源，防多处复制漂移）：沿 cause 链取首个非空 message
-     * （与 UI {@code formatError} 口径一致），全链无（含 {@code ex == null}）则返回 {@code fallback}
-     * （调用方一般传 {@code ex.getClass().getSimpleName()} 类名兜底）。纯函数。
+     * （UI {@code ConversationState.formatError} 委托这里），全链无（含 {@code ex == null}）则返回
+     * {@code fallback}（调用方一般传 {@code ex.getClass().getSimpleName()} 类名兜底）。纯函数。
+     *
+     * <p><b>穿透无信息量的包装话</b>：首个非空 message 若是 {@link #CONTENT_FREE_MESSAGES} 里的包装话，
+     * 继续沿 cause 链找真正的错因；链上只剩包装话时仍返回它（总比类名强，不劣于穿透前的行为）。
      *
      * <p><b>消费方</b>：{@link RetryingStreamChatModel#reasonOf}（在此基础上做显示宽截 60）与
      * CodingAgent 的 rootCauseText（不截断）都委托这里。
      */
     public static String firstNonBlankMessage(Throwable ex, String fallback) {
+        String firstNonBlank = null;
         for (Throwable t = ex; t != null; t = t.getCause()) {
-            if (t.getMessage() != null && !t.getMessage().isBlank()) {
-                return t.getMessage();
+            String message = t.getMessage();
+            if (message == null || message.isBlank()) {
+                continue;
+            }
+            if (firstNonBlank == null) {
+                firstNonBlank = message;
+            }
+            if (!isContentFreeMessage(message)) {
+                return message;
             }
         }
-        return fallback;
+        return firstNonBlank != null ? firstNonBlank : fallback;
+    }
+
+    /**
+     * 是否为「不含任何根因信息」的包装文案。目前只有 Spring AI 的 Gemini 模块：它把 SDK 异常包成
+     * {@code RuntimeException("Failed to generate content", e)}，真实错因（429 额度、400 参数、模型名…）
+     * 全在 cause 里。不穿透的话 UI 的 ↻ 行与「⚠ 出错」只剩这句废话——2026-12-23 真机：中转站的
+     * 「429 额度冷却」被显示成它，用户感知为「连接不上」。模块改了包装话时
+     * {@code GeminiProviderWireTest} 的 429 用例先红，届时同步此表。纯函数。
+     *
+     * @param message 待判定的异常 message；可空
+     */
+    public static boolean isContentFreeMessage(String message) {
+        return message != null && CONTENT_FREE_MESSAGES.contains(message.trim());
     }
 }

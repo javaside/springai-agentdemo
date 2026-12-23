@@ -4,6 +4,7 @@ import io.github.javaside.springai.codetui.agent.goal.GoalPhase;
 import io.github.javaside.springai.codetui.agent.goal.GoalStateSnapshot;
 import io.github.javaside.springai.codetui.agent.goal.GoalText;
 import io.github.javaside.springai.codetui.agent.goal.PauseReason;
+import io.github.javaside.springai.codetui.agent.llm.RetryPolicy;
 import io.github.javaside.springai.codetui.agent.seam.AgentListener;
 import io.github.javaside.springai.codetui.agent.seam.AskRequest;
 import io.github.javaside.springai.codetui.agent.seam.ModalRequest;
@@ -1498,15 +1499,16 @@ public final class ConversationState implements AgentListener, UiChangeSource {
     }
 
     /**
-     * 从异常链中提取可读错误描述，优先用 {@code getMessage()}，为空时沿 cause 链向下找，
+     * 从异常链中提取可读错误描述：委托 {@link RetryPolicy#firstNonBlankMessage}（唯一真相源，防两处各写一份
+     * 漂移——同 {@code GoalText} 等 agent 包纯文本助手的用法）：穿透无信息量的包装话、为空时沿 cause 链向下找、
      * 最终回退到类名（避免界面只显示"null"或一串内部类路径）。
+     *
+     * <p><b>压成单行</b>：OutputLine 是单行条目，而中转站的 429 文案里嵌着一段带换行的 JSON——
+     * 不压会把整段 JSON 铺进对话区（2026-12-23 真机）。
      */
     static String formatError(Throwable error) {
         if (error == null) return "unknown";
-        for (Throwable t = error; t != null; t = t.getCause()) {
-            String msg = t.getMessage();
-            if (msg != null && !msg.isBlank()) return msg;
-        }
-        return error.getClass().getSimpleName();
+        return RetryPolicy.firstNonBlankMessage(error, error.getClass().getSimpleName())
+                .replaceAll("\\s+", " ").trim();
     }
 }

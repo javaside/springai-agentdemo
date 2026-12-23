@@ -180,6 +180,25 @@ class ConversationStateTest {
         assertEquals(List.of("a", "b"), state.todoSnapshot(), "todo 进固定面板而非 scrollback");
     }
 
+    /**
+     * 出错行的文案口径（2026-12-23 真机缺陷）：Spring AI 的 Gemini 模块把异常包成
+     * {@code RuntimeException("Failed to generate content", e)}，出错行若取「第一个非空 message」就只剩这句废话，
+     * 中转站的「429 额度冷却」被显示成「连接不上」。两个要求：① 穿透无信息量的包装话；② 压成单行——
+     * OutputLine 是单行条目，而中转站的 429 文案里嵌着一段带换行的 JSON。
+     */
+    @Test
+    void errorLine_skipsWrapperMessage_andCollapsesToSingleLine() {
+        ConversationState state = new ConversationState();
+        state.onTurnStarted(1L);
+        state.onError(1L, new RuntimeException("Failed to generate content", new IllegalStateException(
+                "429 . All credentials for model gemini-4-neon are cooling down (last error: {\n  \"code\": 429,\n  \"x\": 1\n})")));
+
+        OutputLine line = state.drainPending().stream()
+                .filter(l -> l.kind() == OutputLine.Kind.ERROR).findFirst().orElseThrow();
+        assertEquals("⚠ 出错：429 . All credentials for model gemini-4-neon are cooling down "
+                + "(last error: { \"code\": 429, \"x\": 1 })", line.text());
+    }
+
     /** 流式按真实换行下沉：遇到 \n 的完整逻辑行下沉 scrollback，只留最后未换行残行。 */
     @Test
     void takeCompleteStreamingLines_splitsOnNewline_keepsPartial() {

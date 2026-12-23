@@ -40,6 +40,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -236,6 +237,38 @@ class GeminiProviderWireTest {
     }
 
     record Point(int x, int y) { }
+
+    /**
+     * 真机形状（2026-12-23）：中转站对额度耗尽的模型回 429 + Gemini 错误体；Spring AI 模块把 SDK 异常包成
+     * {@code RuntimeException("Failed to generate content", e)}。钉住两件事：① {@code shouldRetry} 沿 cause 链
+     * 认它是瞬态；② 取文案能穿透包装话拿到 429 原文——模块哪天改了包装话，②先红。
+     */
+    @Test
+    void quota429_isTransient_andItsTextIsNotMaskedByModuleWrapper() {
+        responder.set(r -> new Reply(429, "application/json", (
+                "{\"error\":{\"code\":429,\"message\":\"All credentials for model gemini-4-neon are cooling down\","
+                        + "\"status\":\"RESOURCE_EXHAUSTED\"}}").getBytes(StandardCharsets.UTF_8)));
+        GeminiProvider p = provider(baseUrl);
+        RuntimeException err = assertThrows(RuntimeException.class, () -> p.chatModel()
+                .stream(new Prompt("hi", p.options("gemini-4-neon")))
+                .collectList().block(Duration.ofSeconds(10)));
+        assertTrue(RetryPolicy.shouldRetry(err), "429 必须瞬态");
+        String text = RetryPolicy.firstNonBlankMessage(err, "fallback");
+        assertTrue(text.contains("429"), "取到的文案：" + text);
+        assertTrue(text.contains("cooling down"), "取到的文案：" + text);
+
+        // 走真实的出错行路径（ConversationState.onError → 「⚠ 出错：」），只断言性质、不猜 SDK 的拼接格式
+        var state = new io.github.javaside.springai.codetui.ui.ConversationState();
+        state.onTurnStarted(1L);
+        state.onError(1L, err);
+        String uiText = state.drainPending().stream()
+                .filter(l -> l.kind() == io.github.javaside.springai.codetui.ui.ConversationState.OutputLine.Kind.ERROR)
+                .findFirst().orElseThrow().text();
+        assertTrue(uiText.startsWith("⚠ 出错：") && uiText.contains("429") && uiText.contains("cooling down"),
+                "出错行应显示 429 原话，实际：" + uiText);
+        assertFalse(uiText.contains("Failed to generate content"), "包装话不得盖住根因：" + uiText);
+        assertFalse(uiText.contains("\n"), "出错行必须是单行：" + uiText);
+    }
     enum Kind { A, B }
 
     @SuppressWarnings("unused")
