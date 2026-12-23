@@ -14,6 +14,8 @@ public final class ModelContextWindows {
     private static final Map<String, Long> BUILT_INS = Map.ofEntries(
             // gpt-6-astra（2026-09-03 发布，OpenAI 官方模型页核实）：1,050,000 / 输出上限 128,000。
             Map.entry("openai:gpt-6-astra", 1_050_000L),
+            // gpt-6.3-astra（2026-12-11 发布，官方模型页标 Latest）：1,050,000 上下文 / 128,000 输出。
+            Map.entry("openai:gpt-6.3-astra", 1_050_000L),
             // gpt-6.2-astra / gpt-6.2-sol（2026-11-17）与 gpt-6.1-terra（2026-10-29），
             // 官方模型页核实：均 1,050,000 / 128,000。
             Map.entry("openai:gpt-6.2-astra", 1_050_000L),
