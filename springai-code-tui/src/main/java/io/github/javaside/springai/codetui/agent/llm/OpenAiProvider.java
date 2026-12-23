@@ -28,14 +28,21 @@ public final class OpenAiProvider implements LlmProvider {
     // 2026-11-17 发布 GPT-6.2 Astra/Sol（1.05M/128K，专业输出与计算机操作增强、价更低：Astra $8/$40、
     // Sol $2/$10——Sol 定位日常主力）；2026-10-29 发布 GPT-6.1 Terra（$1/$5，比 6.1-sol 便宜 50%，
     // 面向 agent 高并发）。默认改 gpt-6.2-sol（官方定位 go-to model；Astra 留给最难任务）。
+    // 2026-12-11 发布 GPT-6.3 Astra（官方模型页标 Latest：1.05M 上下文 / 128K 输出 / 文本+图像+音频输入 /
+    // effort 五档 low..max 无 none / $8·$40）。默认仍是 gpt-6.2-sol：官方 go-to 定位未变且价格是它的 1/4
+    // （2026-12-22 用户拍板）；gpt-6.3-astra 紧跟默认作旗舰。同期的 gpt-6-rosalind（限批准研究客户）、
+    // gpt-6.2-cyber（受限安全模型）、Healthcare 配置都不是通用编码模型，不收。
+    // 内置清单里没有 id 在 API 弃用表上（2026-12-22 核对 /docs/deprecations）；GPT-5.6 Sol/Terra 12-23
+    // 只是从 ChatGPT 产品下线，API 不受影响——GPT-5.x 全部保留作回退。
     // 2026-07-09 发布 GPT-5.6 家族（新命名：数字=代，Sol/Terra/Luna=能力档）。
     // 裸 gpt-5.6 别名路由到 Sol；要确定性路由用带后缀的显式 id。旧 gpt-5.5/5.4 保留作回退。
     private static final List<ModelOption> MODELS = List.of(
             new ModelOption("gpt-6.2-sol",   "gpt-6.2-sol",   "主力 · GPT-6.2 · 日常编码/agent · 默认"),
-            new ModelOption("gpt-6.2-astra", "gpt-6.2-astra", "旗舰 · GPT-6.2 · 最难项目"),
-            new ModelOption("gpt-6.1-sol",   "gpt-6.1-sol",   "上代旗舰 · 近 Astra 性能，1/5 价"),
+            new ModelOption("gpt-6.3-astra", "gpt-6.3-astra", "旗舰 · GPT-6.3 · 最难项目"),
+            new ModelOption("gpt-6.2-astra", "gpt-6.2-astra", "上代旗舰 · GPT-6.2"),
+            new ModelOption("gpt-6.1-sol",   "gpt-6.1-sol",   "GPT-6.1 Sol · 近 Astra 性能，1/5 价"),
             new ModelOption("gpt-6.1-terra", "gpt-6.1-terra", "均衡 · agent 高并发 · 六档可关"),
-            new ModelOption("gpt-6-astra",  "gpt-6-astra",  "上上代旗舰 · GPT-6"),
+            new ModelOption("gpt-6-astra",  "gpt-6-astra",  "更早旗舰 · GPT-6"),
             new ModelOption("gpt-5.6-sol",   "gpt-5.6-sol",   "旧旗舰 · 复杂推理/编码/安全"),
             new ModelOption("gpt-5.6-terra", "gpt-5.6-terra", "均衡 · 中档"),
             new ModelOption("gpt-6-luna",   "gpt-6-luna",   "快 · 便宜 · GPT-6"),
@@ -103,10 +110,11 @@ public final class OpenAiProvider implements LlmProvider {
 
     @Override
     public ThinkingCapabilities thinkingCapabilities(String modelId) {
+        // gpt-6.3-astra（2026-12-11 发布，官方模型页）同口径：effort 五档 low..max，档位表无 none → 不支持关闭。
         // gpt-6.2-astra / gpt-6.2-sol（2026-11-17，官方模型页）与 gpt-6-astra / gpt-6.1-sol 同口径：
         // reasoning.effort 五档 low..max，档位表无 none → 不支持关闭（6.1-sol 页原文明说 none 与
         // minimal 均不支持，6.2 页同）。
-        if ("gpt-6.2-astra".equals(modelId) || "gpt-6.2-sol".equals(modelId)
+        if ("gpt-6.3-astra".equals(modelId) || "gpt-6.2-astra".equals(modelId) || "gpt-6.2-sol".equals(modelId)
                 || "gpt-6-astra".equals(modelId) || "gpt-6.1-sol".equals(modelId)) {
             return ThinkingCapabilities.effort(false, List.of("low", "medium", "high", "xhigh", "max"));
         }

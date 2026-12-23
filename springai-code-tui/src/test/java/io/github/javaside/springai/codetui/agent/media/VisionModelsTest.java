@@ -39,6 +39,14 @@ class VisionModelsTest {
         assertFalse(VisionModels.supportsImage("gpt-6-sol"), "gpt-6-sol（被 6.1 取代，未接入未核实）");
     }
 
+    /** gpt-6.3-astra（2026-12-11 发布，官方模型页：文本+图像输入）；dated 快照同模型放行。 */
+    @Test
+    void gpt63AstraSupportsImage() {
+        assertTrue(VisionModels.supportsImage("gpt-6.3-astra"), "gpt-6.3-astra");
+        assertTrue(VisionModels.supportsImage("gpt-6.3-astra-2026-12-11"), "6.3-astra dated 快照 id");
+        assertFalse(VisionModels.supportsImage("gpt-6.3"), "裸 gpt-6.3 未经核实不进名单");
+    }
+
     @Test
     void textOnlyModelsAreNotSupported() {
         assertFalse(VisionModels.supportsImage("deepseek-chat"), "deepseek-chat");

@@ -174,6 +174,25 @@ class ProviderThinkingOptionsTest {
                 "gpt-6.1-terra 必须在内置清单");
     }
 
+    /**
+     * GPT-6.3 Astra（2026-12-11 发布，官方模型页核实）：reasoning.effort 五档 low..max、无 none
+     * （同 6.2-astra 口径）；必须已入内置清单且默认仍是 gpt-6.2-sol。
+     */
+    @Test
+    void openAiGpt63AstraEffortTiers_andIsListedWithoutBecomingDefault() {
+        OpenAiProvider provider = new OpenAiProvider("k");
+        assertFalse(provider.thinkingCapabilities("gpt-6.3-astra").supportsDisable(), "6.3-astra 不支持 none");
+        assertEquals(List.of("low", "medium", "high", "xhigh", "max"),
+                provider.thinkingCapabilities("gpt-6.3-astra").effortValues());
+        assertEquals("max", ((OpenAiChatOptions) provider
+                .options("gpt-6.3-astra", ThinkingConfig.enabledEffort("max"))).getReasoningEffort());
+        assertThrows(IllegalArgumentException.class,
+                () -> provider.options("gpt-6.3-astra", ThinkingConfig.enabledEffort("none")));
+        assertTrue(provider.models().stream().anyMatch(m -> m.id().equals("gpt-6.3-astra")),
+                "gpt-6.3-astra 必须在内置清单");
+        assertEquals("gpt-6.2-sol", provider.defaultModel(), "默认仍是官方 go-to 的 gpt-6.2-sol");
+    }
+
     @Test
     void anthropicUsesAdaptiveAndFableCannotDisable() {
         AnthropicProvider provider = new AnthropicProvider("k");

@@ -83,11 +83,11 @@ class ProviderModelsEnvTest {
 
     @Test
     void openai_noEnv_builtInDefault() {
-        // 2026-11-17 GPT-6.2 发布后默认切 gpt-6.2-sol（官方 go-to 定位）；清单 11 项（6.2×2 + terra 新入，
-        // 6-astra/5.6 家族/5.5/5.4 保留回退）。
+        // 2026-11-17 GPT-6.2 发布后默认切 gpt-6.2-sol（官方 go-to 定位）；2026-12-11 GPT-6.3 Astra 入列后
+        // 清单 12 项（6.3-astra + 6.2×2 + terra，6-astra/5.6 家族/5.5/5.4 保留回退），默认不变。
         OpenAiProvider p = new OpenAiProvider("key", null, null);
         assertEquals("gpt-6.2-sol", p.defaultModel());
-        assertEquals(11, p.models().size());
+        assertEquals(12, p.models().size());
     }
 
     @Test

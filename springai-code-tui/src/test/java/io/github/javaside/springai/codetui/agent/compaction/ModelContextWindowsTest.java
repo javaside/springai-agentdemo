@@ -58,6 +58,12 @@ class ModelContextWindowsTest {
         assertEquals(1_050_000L, windows.resolve("openai", "gpt-6.1-terra"));
     }
 
+    /** gpt-6.3-astra（2026-12-11 发布，官方模型页：1,050,000 上下文 / 128,000 输出）。 */
+    @Test
+    void openAiGpt63AstraWindowIsBuiltIn() {
+        assertEquals(1_050_000L, windows.resolve("openai", "gpt-6.3-astra"));
+    }
+
     /** Claude 5.2 / Haiku 5.5（2026-11-09 / 2026-10-07 发布，官方与 ampcode 模型页核实）：均 1M 上下文。 */
     @Test
     void anthropicFable52AndHaiku55WindowsAreBuiltIn() {
