@@ -239,6 +239,27 @@ class RetryPolicyTest {
         return new RuntimeException("Failed to generate content", new ApiException(code, "STATUS", "err"));
     }
 
+    /**
+     * Gemini 模块把 SDK 异常包成 {@code RuntimeException("Failed to generate content", e)}——这句包装话不含任何
+     * 根因信息，取文案必须穿透它。2026-12-23 真机：中转站 429 额度冷却被显示成「Failed to generate content」，
+     * 用户感知为「连接不上」，429 / 模型名 / 重置时间全被盖住。
+     */
+    @Test
+    void firstNonBlankMessage_skipsContentFreeWrapperMessage() {
+        String text = RetryPolicy.firstNonBlankMessage(new RuntimeException("Failed to generate content",
+                new ApiException(429, "RESOURCE_EXHAUSTED", "quota reached for gemini-4-neon")), "fallback");
+        assertTrue(text.contains("429"), text);
+        assertTrue(text.contains("quota reached for gemini-4-neon"), text);
+    }
+
+    /** 链上只有包装话时仍返回它——包装话总比类名强，不劣于穿透前的行为。 */
+    @Test
+    void firstNonBlankMessage_keepsWrapperWhenNothingInformativeExists() {
+        assertEquals("Failed to generate content", RetryPolicy.firstNonBlankMessage(
+                new RuntimeException("Failed to generate content", new NullPointerException()), "fallback"));
+        assertEquals("fallback", RetryPolicy.firstNonBlankMessage(new NullPointerException(), "fallback"));
+    }
+
     // ---- 指数退避（attempt 为 1 基尝试序号：第 n 次尝试失败后的退避）----
 
     @Test
