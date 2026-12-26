@@ -330,6 +330,15 @@ public final class InlineDisplay implements AutoCloseable {
         println(temp.toAnsiStringTrimmed());
     }
 
+    /** 外部输出可能已移动光标，不能按旧位置向上擦行。通过同一写队列换行，保留所有在途输出。 */
+    public void reanchorOnNewLine() {
+        submit(new StringBuilder("\r\n"));
+        lastCursorX = 0;
+        lastCursorY = 0;
+        currentHeight = 0;
+        invalidateFrame();
+    }
+
     /** Invalidates only the remembered live frame; the next render rebuilds that area once. */
     public void invalidateFrame() {
         previousFrameValid = false;

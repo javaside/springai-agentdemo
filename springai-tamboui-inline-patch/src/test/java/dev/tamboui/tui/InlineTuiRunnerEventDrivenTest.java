@@ -37,6 +37,30 @@ class InlineTuiRunnerEventDrivenTest {
     private static final Duration POLL_TIMEOUT = Duration.ofMillis(25);
 
     @Test
+    void ctrlLReanchorsUnchangedDraftWithoutClearingHistory() throws Exception {
+        StuckWriteBackend backend = new StuckWriteBackend(new CountDownLatch(0));
+        backend.enqueueKey(12);
+        backend.enqueueKey('l');
+        List<Integer> delivered = new ArrayList<>();
+        try (InlineTuiRunner runner = InlineTuiRunner.create(backend, config(POLL_TIMEOUT))) {
+            runner.run((event, r) -> {
+                if (event instanceof dev.tamboui.tui.event.KeyEvent key) {
+                    delivered.add((int) key.character());
+                    if (key.character() == 'l' && key.modifiers().equals(dev.tamboui.tui.event.KeyModifiers.NONE)) r.quit();
+                }
+                return false;
+            }, frame -> frame.buffer().setString(0, 0, "draft", Style.EMPTY));
+        }
+        assertEquals(List.of((int) 'l'), delivered);
+        String bytes = backend.output.toString();
+        int first = bytes.indexOf("draft");
+        int last = bytes.lastIndexOf("draft");
+        assertTrue(first >= 0 && last > first, bytes);
+        assertTrue(bytes.substring(first, last).contains("\r\n"));
+        assertFalse(bytes.contains("\033[3J"));
+    }
+
+    @Test
     void requestUiUpdateWakesRunnerWhenTicksAreDisabled() throws Exception {
         try (RunnerFixture fixture = startRunner(POLL_TIMEOUT)) {
             assertTrue(fixture.initialDraw.await(1, TimeUnit.SECONDS));
@@ -377,8 +401,11 @@ class InlineTuiRunnerEventDrivenTest {
             pendingKeys.offer(c);
         }
 
+        final StringBuffer output = new StringBuffer();
+
         @Override public void writeRaw(String data) {
             awaitRelease();
+            if (data.length() < 4096) output.append(data);
         }
 
         @Override public void flush() {

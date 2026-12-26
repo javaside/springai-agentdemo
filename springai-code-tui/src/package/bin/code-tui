@@ -64,4 +64,11 @@ if ! ( mkdir -p "$LOG_DIR" 2>/dev/null && [ -w "$LOG_DIR" ] ); then
 fi
 
 # manifest 的 Class-Path 相对 jar 定位 lib/，故这里以 jar 绝对路径启动，cwd 保持用户当前项目目录
-exec "$JAVA" ${JAVA_OPTS:-} -Dcodetui.log.dir="$LOG_DIR" -jar "$APP_HOME/springai-code-tui.jar" "$@"
+set -- "$JAVA" ${JAVA_OPTS:-} -Dcodetui.log.dir="$LOG_DIR" -jar "$APP_HOME/springai-code-tui.jar" "$@"
+# Terminal.app 实测 AppKit 的热键通知直写 fd 2，绕过 Logback 撕裂输入框。
+# 仅过滤现场对应的原生行；进程替换让 JVM 仍是前台原 PID，信号和退出码不经过管道。
+if [ "$(uname -s)" = Darwin ] && [ -x /bin/bash ] && [ -x /usr/bin/perl ]; then
+    filter='BEGIN { $| = 1 } print unless /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ java\[\d+:\d+\] AdjustToIronwoodHotKeyChange - CG \(hotmod:\d+\) HotKey : hotKey enabled = /'
+    exec /bin/bash -c 'exec "$@" 2> >(/usr/bin/perl -ne "$0" >&2)' "$filter" "$@"
+fi
+exec "$@"
