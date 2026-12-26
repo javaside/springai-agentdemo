@@ -261,7 +261,14 @@ public final class InlineTuiRunner implements AutoCloseable {
 
                     boolean shouldRedraw;
                     try {
-                        shouldRedraw = handler.handle(event, this);
+                        // 直接处理原始 Ctrl+L，不送进编辑器或弹窗，也不触发清屏/会话切换。
+                        if (event instanceof dev.tamboui.tui.event.KeyEvent key && key.character() == 'l'
+                                && key.modifiers().equals(dev.tamboui.tui.event.KeyModifiers.CTRL)) {
+                            viewport.display().reanchorOnNewLine();
+                            shouldRedraw = true;
+                        } else {
+                            shouldRedraw = handler.handle(event, this);
+                        }
                     } catch (Throwable t) {
                         handleThrowable(t);
                         continue;
