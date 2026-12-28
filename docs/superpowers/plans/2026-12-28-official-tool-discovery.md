@@ -1,0 +1,33 @@
+# P0.2.1 官方循环首批离线对照 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 将临时实验变为可重复的工具循环及真实记忆回归，不更换生产默认值。
+
+**Architecture:** 用真实 ChatClient 和脚本模型观察每次请求。A 复用现有 ToolSearchLoopTest，B 官方原生，C 仅改变索引文本，D 扩展官方每轮准备逻辑；测试依赖不进入发行包。
+
+**Tech Stack:** Java 17，Spring AI 2.1.1，Lucene 9.12.3，JUnit 5。
+
+**Spec:** [设计](../specs/2026-12-28-official-tool-discovery-design.md)
+
+## Global Constraints
+
+不启用远程 Embedding，不做中文同义词或翻译，不改变生产配置。测试包路径 `springai-code-tui/src/test/java/io/github/javaside/springai/codetui/agent/mcp/`。不提交试用版本改动。
+
+## Review Focus
+
+同批猜名不得提前执行；同批错误不得吞掉有效命中；历史不可扩大当前授权；完整注册名与短名分离；阻塞和流式均保留实际返回消息和调用 ID。
+
+### Task 1: 固定原生对照和候选扩展
+
+- [ ] `springai-code-tui/pom.xml` 增加 test 作用域官方 advisor、tool 和 lucene-core。在 `OfficialDiscoveryTest.java` 用同一脚本断言首轮可见性、搜索后目标可见、调用计数 0→1；同批未知工具后原生转换异常与候选继续。无关键词描述对照标准化前后结果。
+- [ ] 执行定向命令，确认未扩展时不能常驻或恢复。`DiscoveryCandidate.java` 用官方父类选择结果，只给父类提供校验后的引用视图；原始消息返回模型。按单条响应拒绝非字符串数组、损坏 JSON 和纯文本，保留合法引用。
+- [ ] 加真实 SessionMemoryAdvisor 多回合、撤权、同名和不同索引范围断言；观察实际历史，不能用手工回填冒充自动恢复。
+- [ ] 定向及完整离线回归通过后提交 `test: 对照官方工具发现循环和历史授权边界`，记录证据。
+
+```bash
+mvn -pl springai-code-tui -am test -Dtest='OfficialDiscoveryTest,ToolSearch*Test' -Dsurefire.failIfNoSpecifiedTests=false
+env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DASHSCOPE_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u CODETUI_MCP_SMOKE_URL mvn -pl springai-code-tui -am test
+```
+
+首批不构成生产切换验收；HTTP、真实任务、后台审批、重载、压缩与分叉依设计另行验证。
