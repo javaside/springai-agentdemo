@@ -28,6 +28,15 @@ class McpConfigLoaderTest {
         assertEquals(List.of("b"), McpConfigLoader.load(user, project).stream().map(McpServerConfig::name).toList());
     }
 
+    @Test void brokenHiddenOrDisabledProjectCannotExposeUser(@TempDir Path root) throws Exception {
+        var user = write(root, "user.json", "{\"mcpServers\":{\"a\":{\"command\":\"echo\"}}}");
+        for (String entry : List.of("{\"exposure\":\"hidden\"}", "{\"enabled\":false,\"command\":\"echo\"}")) {
+            var project = write(root, "project.json", "{\"mcpServers\":{\"a\":" + entry + "}}");
+            assertTrue(McpConfigLoader.load(user, project).isEmpty());
+            assertTrue(McpConfigLoader.loadAll(user, project).stream().noneMatch(c -> c.config().enabled()));
+        }
+    }
+
     private static Path write(Path dir, String name, String content) throws Exception {
         Path f = dir.resolve(name);
         Files.writeString(f, content);

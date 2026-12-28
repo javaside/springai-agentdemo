@@ -844,9 +844,10 @@ public final class AgentTools {
             // 要熔断时 CODETUI_MAX_CALLS_PER_TOOL / CODETUI_MAX_TOTAL_TOOL_CALLS 可配，配了撞限也只回错误文本）。
             ToolCallingAdvisor.Builder<?> toolAdvisorBuilder = ToolCallingAdvisor.builder()
                     .toolCallingManager(TurnToolLimitWiring.create());
+            ChatModel mainModel = InterjectingChatModel.wrap(visionModel, interjections);
+            if (mcpRegistry != null) mainModel = new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(mainModel);
             ChatClient c = ChatClient.builder(
-                    new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(
-                            InterjectingChatModel.wrap(visionModel, interjections)),
+                    mainModel,
                     ObservationRegistry.NOOP, null, null, toolAdvisorBuilder)
                     .defaultSystem(s -> s.text(SYSTEM_TEMPLATE)
                             .param(AgentEnvironment.ENVIRONMENT_INFO_KEY, environmentInfo)

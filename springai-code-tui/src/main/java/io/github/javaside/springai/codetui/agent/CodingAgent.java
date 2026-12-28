@@ -166,7 +166,7 @@ public final class CodingAgent implements SubmitHandler {
         var rows = new java.util.ArrayList<ToolCost>();
         rows.add(ToolCost.estimate("内置", builtinTools, tokenCountEstimator::estimate));
         if (mcpRegistry != null) {
-            var groups = mcpRegistry.toolGroups();
+            var groups = mcpRegistry.authorizedGroups(false);
             var deferred = io.github.javaside.springai.codetui.agent.mcp.McpServerConfig.Exposure.DEFERRED;
             if (groups.stream().anyMatch(group -> group.exposure() == deferred)) {
                 var search = io.github.javaside.springai.codetui.agent.mcp.ToolSearch.definition();

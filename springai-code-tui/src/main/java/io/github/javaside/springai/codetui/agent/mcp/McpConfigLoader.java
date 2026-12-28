@@ -39,15 +39,9 @@ public final class McpConfigLoader {
 
     /** 可测入口：显式两文件。项目级覆盖用户级同名项，保持插入顺序（用户项在前、项目新增在后）。 */
     public static List<McpServerConfig> load(Path userFile, Path projectFile) {
-        Map<String, McpServerConfig> merged = new LinkedHashMap<>();
-        for (McpServerConfig c : parseFile(userFile)) {
-            merged.put(c.name(), c);
-        }
-        for (McpServerConfig c : parseFileAll(projectFile, merged::remove)) {
-            if (!c.enabled()) continue;
-            merged.put(c.name(), c);
-        }
-        return new ArrayList<>(merged.values());
+        // 先覆盖再过滤，避免禁用的项目服务回退到用户层同名服务。
+        return loadAll(userFile, projectFile).stream().map(LoadedServer::config)
+                .filter(McpServerConfig::enabled).toList();
     }
 
     /** 配置来源层：决定 /mcp 面板标注与回写目标文件。 */
@@ -137,6 +131,9 @@ public final class McpConfigLoader {
             }
             if (cfg != null) {
                 out.add(cfg);
+            } else if (entry.getValue().has("exposure") || entry.getValue().has("enabled")) {
+                // 限制可见性的条目即使缺少传输参数也不能退回同名用户服务。
+                mask.accept(entry.getKey());
             }
         });
         return out;

@@ -66,6 +66,9 @@ class ToolRegistryCompletenessTest {
 
         var stale = new TreeSet<>(ToolRegistry.registeredNames());
         stale.removeAll(runtimeNames);
+        // 默认夹具没有 MCP；动态入口是否实际出现由 ToolSearchWireTest 在 HTTP 请求体上验证。
+        var dynamic = io.github.javaside.springai.codetui.agent.mcp.ToolSearch.definition().name();
+        assertTrue(stale.remove(dynamic), "动态搜索入口必须在权限登记表且不得常驻默认工具集");
 
         assertTrue(stale.isEmpty(),
                 "登记表存在已不再注册的僵尸条目：" + stale

@@ -44,8 +44,7 @@ class ToolSearchDispatchTest {
         var file = Files.writeString(root.resolve("mcp.json"), """
                 {"mcpServers":{"demo":{"command":"echo","enabled":false,"exposure":"deferred"}}}
                 """);
-        var engine = new PermissionEngine(root, new PermissionConfig(PermissionMode.DEFAULT,
-                List.of(new PermissionRule(ToolSearchLoopTest.TARGET, null, PermissionBehavior.DENY, RuleScope.SESSION))),
+        var engine = new PermissionEngine(root, new PermissionConfig(PermissionMode.DEFAULT, List.of()),
                 PermissionMode.DEFAULT);
         var reg = McpRegistry.initForTest(root, new StubListener(), McpConfigLoader.loadAll(null, file), engine);
         try {
@@ -56,6 +55,9 @@ class ToolSearchDispatchTest {
             search.call("{\"query\":\"demo\"}");
             var found = visible(search).get(1);
             assertSame(original, found);
+            engine.addSessionRule(new PermissionRule(ToolSearchLoopTest.TARGET, null, PermissionBehavior.DENY, RuleScope.SESSION));
+            assertTrue(reg.toolsForDispatch(n -> true, false).isEmpty());
+            assertTrue(reg.toolsForDispatch(n -> true, true).isEmpty());
             assertNotEquals("done", found.call("{}"));
             assertEquals(0, count.get());
         } finally { reg.close(); }

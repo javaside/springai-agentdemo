@@ -470,7 +470,7 @@ public final class McpRegistry implements UiChangeSource {
     public List<ToolCallback> toolsForDispatch(java.util.function.Predicate<String> allowed, boolean explicitlySelected) {
         List<ToolCallback> direct = new ArrayList<>();
         Map<String, List<ToolCallback>> deferred = new LinkedHashMap<>();
-        for (var group : toolGroups()) {
+        for (var group : authorizedGroups(explicitlySelected)) {
             var filtered = group.tools().stream().filter(t -> allowed.test(t.getToolDefinition().name())).toList();
             if (filtered.isEmpty()) continue;
             if (explicitlySelected || group.exposure() == McpServerConfig.Exposure.DIRECT) direct.addAll(filtered);
@@ -481,6 +481,23 @@ public final class McpRegistry implements UiChangeSource {
                     new ToolEventCallback(raw, listener, null, searchHooks), permissionEngine, listener)));
         }
         return direct;
+    }
+
+    /** 仅提前排除无条件 deny，参数相关规则仍由原 PermissionCallback 在执行时判定。 */
+    public List<ToolGroup> authorizedGroups(boolean explicitlySelected) {
+        var denied = permissionEngine.effectiveRules().stream()
+                .filter(r -> r.behavior() == io.github.javaside.springai.codetui.agent.permission.PermissionBehavior.DENY
+                        && r.pattern() == null).toList();
+        java.util.function.Predicate<String> blocked = name -> denied.stream()
+                .anyMatch(rule -> rule.matches(name, "", false, root));
+        List<ToolGroup> result = new ArrayList<>();
+        for (var group : toolGroups()) {
+            if (!explicitlySelected && group.exposure() == McpServerConfig.Exposure.DEFERRED
+                    && blocked.test("ToolSearch")) continue;
+            var tools = group.tools().stream().filter(t -> !blocked.test(t.getToolDefinition().name())).toList();
+            if (!tools.isEmpty()) result.add(new ToolGroup(group.name(), group.exposure(), tools));
+        }
+        return result;
     }
 
     public record ToolGroup(String name, McpServerConfig.Exposure exposure, List<ToolCallback> tools) { }
