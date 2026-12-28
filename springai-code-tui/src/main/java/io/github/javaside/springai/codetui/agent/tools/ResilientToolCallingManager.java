@@ -58,6 +58,8 @@ public final class ResilientToolCallingManager implements ToolCallingManager {
 
     @Override
     public ToolExecutionResult executeToolCalls(Prompt prompt, ChatResponse chatResponse) {
+        // 一批调用只能使用本次模型请求已见的定义，搜索结果在下一批生效。
+        prompt = io.github.javaside.springai.codetui.agent.mcp.ToolSearch.visible(prompt);
         try {
             return delegate.executeToolCalls(prompt, chatResponse);
         } catch (IllegalStateException e) {
