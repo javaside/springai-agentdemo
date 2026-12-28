@@ -20,10 +20,11 @@ final class DiscoveryCandidate extends ToolSearchToolCallingAdvisor {
     private final List<Boolean> historyAtSelection;
     private final UnaryOperator<ToolCallback> gate;
     private DiscoveryCandidate(ToolCallback read, ToolIndex index, ToolExecutionEligibilityChecker checker,
-                               ToolCallingManager manager, List<Boolean> historyAtSelection, UnaryOperator<ToolCallback> gate) {
+                               ToolCallingManager manager, List<Boolean> historyAtSelection, UnaryOperator<ToolCallback> gate,
+                               String scopeKey) {
         super(manager,
                 ToolCallingAdvisor.DEFAULT_ORDER, checker, index, " Search optional tools.", true, 5,
-                true, MemoryAdvisor.CONVERSATION_ID, new LruEvictionStrategy(8));
+                true, scopeKey, new LruEvictionStrategy(8));
         this.read = read;
         this.historyAtSelection = historyAtSelection;
         this.gate = gate;
@@ -42,10 +43,18 @@ final class DiscoveryCandidate extends ToolSearchToolCallingAdvisor {
             this.index = index;
             this.history = history;
         }
-        @Override public ToolCallingAdvisor build() {
-            return new DiscoveryCandidate(read, index, getToolExecutionEligibilityChecker(), getToolCallingManager(), history, gate);
+        private String scopeKey = MemoryAdvisor.CONVERSATION_ID;
+        Factory scoped(String key) {
+            scopeKey = key;
+            return this;
         }
-        @Override protected ToolCallingAdvisor.Builder<?> newCopy() { return new Factory(read, index, history, gate); }
+        @Override public DiscoveryCandidate build() {
+            return new DiscoveryCandidate(read, index, getToolExecutionEligibilityChecker(),
+                    getToolCallingManager(), history, gate, scopeKey);
+        }
+        @Override protected ToolCallingAdvisor.Builder<?> newCopy() {
+            return new Factory(read, index, history, gate).scoped(scopeKey);
+        }
     }
     @Override protected ChatClientRequest doBeforeCall(ChatClientRequest request, CallAdvisorChain chain) {
         return prepare(request, r -> super.doBeforeCall(r, chain));

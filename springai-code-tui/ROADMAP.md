@@ -4,6 +4,8 @@
 
 按编号逐项推进。`[ ]` 表示未验收；每项完成后勾选并链接验证记录。优先级不是版本承诺。当前项：**P0.2.1 官方工具发现机制验证与重构**。
 
+[P0.2.1 第三批并发验证](../docs/superpowers/plans/2026-12-28-official-tool-discovery.md)：`OfficialDiscoveryScopeTest` 六项。共享父索引键时 A 搜到 B 的名称，分离派发键后两路结果独立；固定 Advisor 后重复同清单只建一次索引，变更会重建。共享容量 8 的 LRU 时在飞请求被挤出后返回空，独立派发 Advisor 在相同压力下保留命中。注册表重载为 hidden 和空表均不再命中。定向 29 通过，离线 2915 通过、25 跳过。仅验证测试候选，未迁移生产。
+
 [P0.2.1 第二批 HTTP 验证](../docs/superpowers/plans/2026-12-28-official-tool-discovery.md)：`OfficialDiscoveryWireTest` 用本地 SSE 和智谱适配器检查请求体，验证目标放行、后台显式 ASK 就地拒绝、搜索 deny、搜索前 Hook 拦截。官方名 `toolSearchTool` 在权限与事件层映射为 `ToolSearch`，未映射时后两项均红。定向 23 通过，离线 2909 通过、25 跳过；尚非在线任务或完整生产装配验证。
 
 [P0.2.1 首批离线对照与命令](../docs/superpowers/plans/2026-12-28-official-tool-discovery.md)：`OfficialDiscoveryTest` 12 项，连同现有工具发现测试共 19 项通过；两模块离线 2905 通过、25 跳过。默认顺序下，新请求选工具时尚无历史，模型端已有历史；显式传历史时能复用仍获授权的命中。两服务同短名的双文档夹具中，Lucene 默认阈值滤掉两项，取消阈值可区分执行；不据此更改默认值。候选仅在测试范围，生产接线和真实任务尚未验收。

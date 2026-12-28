@@ -38,3 +38,9 @@ env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DA
 - [ ] `mvn -pl springai-code-tui -am test -Dtest='OfficialDiscovery*Test,ToolSearch*Test' -Dsurefire.failIfNoSpecifiedTests=false` 确认未装饰的官方搜索未遵守本地规则。
 - [ ] 在 `DiscoveryCandidate.Factory` 注入 `UnaryOperator<ToolCallback>`；模型和官方引用解析仍用 toolSearchTool，审批与事件沿用项目名 ToolSearch。目标使用原 MCP 装饰器，后台上下文透传。
 - [ ] 复跑定向及上方全量离线命令，审查后提交。仍仅限测试，不以单一 provider 的模拟结果作为上线依据。
+
+### Task 3: 并发派发与生命周期
+
+- [ ] `OfficialDiscoveryScopeTest.java` 以同一个 ChatClient、父会话和共享 Lucene 索引，屏障控制 A 建索引后 B 建索引再放行 A，两个真实搜索响应分别只能包含自己的完整名。先用 Task 2 定向命令确认红灯。
+- [ ] `DiscoveryCandidate.java` 用官方的 sessionIdKeyName 分离记忆键和派发键。旧夹具沿用会话键，独立派发必须显式提供键；并行两路分别走 call 和 stream。验证正常、异常退出均按派发回收，不影响另一派发。
+- [ ] 对固定作用域依次重用同一清单、替换工具、清理重建；断言实际结果和索引重建次数。只用内存回调，不启动 MCP。复跑定向与离线全量，记录实验边界。
