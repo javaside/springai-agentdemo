@@ -160,19 +160,28 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             var catalog = originals.getOrDefault(request.sessionId(), List.of());
             if (catalog.isEmpty()) return new ToolSearchResponse(List.of(), 0, null);
             Map<String, ToolReference> ranked = new LinkedHashMap<>();
+            // 完整服务名是范围限定，不应靠其他工具说明里的同义片段填满五项。
+            String prefix = "mcp__" + query.replace('-', '_').replace(' ', '_') + "__";
+            List<ToolReference> service = new ArrayList<>();
             for (var ref : catalog) {
                 String name = ref.toolName();
                 if (name.equalsIgnoreCase(request.query().strip())) return new ToolSearchResponse(List.of(ref), 1, null);
-                int separator = name.lastIndexOf("__");
+                if (name.regionMatches(true, 0, prefix, 0, prefix.length())) service.add(ref);
+                int separator = name.startsWith("mcp__") ? name.indexOf("__", 5) : -1;
                 String operation = separator < 0 ? name : name.substring(separator + 2);
                 if (operation.replace('_', ' ').equalsIgnoreCase(query)) ranked.put(name, ref);
             }
-            var hits = delegate.search(new ToolSearchRequest(request.sessionId(), query, limit, request.categoryFilter()));
+            boolean serviceOnly = !service.isEmpty();
+            if (serviceOnly) ranked.clear(); // 服务名与操作短名冲突时优先限定服务，仍可用完整注册名直达。
+            var hits = delegate.search(new ToolSearchRequest(request.sessionId(), query,
+                    serviceOnly ? catalog.size() : limit, request.categoryFilter()));
             for (var ref : hits.toolReferences()) {
                 String key = ref.toolName();
                 String name = key.substring(key.lastIndexOf(' ') + 1);
+                if (serviceOnly && !name.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
                 ranked.putIfAbsent(name, new ToolReference(name, ref.relevanceScore(), ref.summary()));
             }
+            if (serviceOnly) service.forEach(ref -> ranked.putIfAbsent(ref.toolName(), ref));
             return new ToolSearchResponse(ranked.values().stream().limit(limit).toList(), ranked.size(), hits.searchMetadata());
         }
         public void clearIndex(String scope) {

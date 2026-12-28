@@ -60,4 +60,10 @@ env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DA
 ### Task 6: 按用户要求结束双轨试用
 
 - [ ] 不配置策略直接运行 ToolSearchWireTest，确认原入口测试失败。删除开关、旧检索器、DiscoveryChatModel 和执行层补表，主子统一走官方路径，保留权限别名。
-- [ ] 迁移旧测试，运行定向和离线全量，重建 dist，核实两个包无旧类并在不设置策略时验证生产入口。
+- [x] 迁移旧测试，运行定向和离线全量，重建 dist，核实两个包无旧类并在不设置策略时验证生产入口。
+
+### Task 7: P0.2.2 检索质量对照
+
+- [ ] `McpIndexQualityTest.java` 固定三服务 47 个已观测注册名，统一中性描述隔离名称效果；另测同短名、服务限定、多词、空结果。对 RegexToolIndex、LuceneToolIndex 和生产 Names 运行同一查询集，记录 Top 1、Top 5、负例和预热后的检索耗时，不按时间断言。
+- [ ] `mvn -pl springai-code-tui -am test -Dtest='McpIndexQualityTest' -Dsurefire.failIfNoSpecifiedTests=false` 验证排名和身份边界；若红，仅对明确误差调整生产检索字段，不添加词典或第二套搜索器。
+- [ ] 重跑对照及 Task 1 完整离线命令。记录测试集范围，不能把名称实验当成完整描述或真实任务成功率。

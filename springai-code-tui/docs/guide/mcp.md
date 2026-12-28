@@ -7,7 +7,7 @@
 
 ### Spring AI 官方工具发现与 Lucene
 
-无需设置搜索策略或 Embedding。主回合和子任务统一使用官方工具发现与本地 Lucene 检索。至少有一个已连接、获准且需要按需发现的工具时，`/context` 与模型工具表中才会出现 `toolSearchTool`。本地权限规则和 Hooks 的名称仍为 `ToolSearch`。支持 `browser screenshot` 等多词查询和完整注册名定位。
+无需设置搜索策略或 Embedding。主回合和子任务统一使用官方工具发现与本地 Lucene 检索。至少有一个已连接、获准且需要按需发现的工具时，`/context` 与模型工具表中才会出现 `toolSearchTool`。本地权限规则和 Hooks 的名称仍为 `ToolSearch`。支持 `browser screenshot` 等多词查询和完整注册名定位。单独搜索完整服务名（如 `browser-use`、`browser_use` 或 `Browser Use`）只返回该服务的工具。如果服务名恰好也是其他工具的短名，服务名优先，可用完整注册名定位具体工具。
 
 ### 按需发现工具
 
