@@ -18,27 +18,34 @@ import java.util.function.UnaryOperator;
 final class DiscoveryCandidate extends ToolSearchToolCallingAdvisor {
     private final ToolCallback read;
     private final List<Boolean> historyAtSelection;
+    private final UnaryOperator<ToolCallback> gate;
     private DiscoveryCandidate(ToolCallback read, ToolIndex index, ToolExecutionEligibilityChecker checker,
-                               ToolCallingManager manager, List<Boolean> historyAtSelection) {
+                               ToolCallingManager manager, List<Boolean> historyAtSelection, UnaryOperator<ToolCallback> gate) {
         super(manager,
                 ToolCallingAdvisor.DEFAULT_ORDER, checker, index, " Search optional tools.", true, 5,
                 true, MemoryAdvisor.CONVERSATION_ID, new LruEvictionStrategy(8));
         this.read = read;
         this.historyAtSelection = historyAtSelection;
+        this.gate = gate;
     }
     static final class Factory extends ToolCallingAdvisor.Builder<Factory> {
         private final ToolCallback read;
         private final ToolIndex index;
         private final List<Boolean> history;
+        private final UnaryOperator<ToolCallback> gate;
         Factory(ToolCallback read, ToolIndex index, List<Boolean> history) {
+            this(read, index, history, UnaryOperator.identity());
+        }
+        Factory(ToolCallback read, ToolIndex index, List<Boolean> history, UnaryOperator<ToolCallback> gate) {
+            this.gate = gate;
             this.read = read;
             this.index = index;
             this.history = history;
         }
         @Override public ToolCallingAdvisor build() {
-            return new DiscoveryCandidate(read, index, getToolExecutionEligibilityChecker(), getToolCallingManager(), history);
+            return new DiscoveryCandidate(read, index, getToolExecutionEligibilityChecker(), getToolCallingManager(), history, gate);
         }
-        @Override protected ToolCallingAdvisor.Builder<?> newCopy() { return new Factory(read, index, history); }
+        @Override protected ToolCallingAdvisor.Builder<?> newCopy() { return new Factory(read, index, history, gate); }
     }
     @Override protected ChatClientRequest doBeforeCall(ChatClientRequest request, CallAdvisorChain chain) {
         return prepare(request, r -> super.doBeforeCall(r, chain));
@@ -65,6 +72,12 @@ final class DiscoveryCandidate extends ToolSearchToolCallingAdvisor {
         var selected = select.apply(request.mutate().prompt(new Prompt(view, original.getOptions())).build());
         var options = (ToolCallingChatOptions) selected.prompt().getOptions();
         List<ToolCallback> callbacks = new ArrayList<>(options.getToolCallbacks());
+        // 只有权限、事件、Hooks 使用旧注册名；父类仍按官方名解析工具响应。
+        callbacks.replaceAll(callback -> {
+            if (!"toolSearchTool".equals(callback.getToolDefinition().name())) return callback;
+            var local = new io.github.javaside.springai.codetui.agent.tools.RenamedToolCallback(callback, "ToolSearch", null);
+            return new io.github.javaside.springai.codetui.agent.tools.RenamedToolCallback(gate.apply(local), "toolSearchTool", null);
+        });
         callbacks.add(read);
         return selected.mutate().prompt(original.mutate().chatOptions(options.mutate().toolCallbacks(callbacks).build()).build()).build();
     }

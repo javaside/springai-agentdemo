@@ -31,3 +31,10 @@ env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DA
 ```
 
 首批不构成生产切换验收；HTTP、真实任务、后台审批、重载、压缩与分叉依设计另行验证。
+
+### Task 2: 官方候选 HTTP 和权限接线
+
+- [ ] 新增 `OfficialDiscoveryWireTest.java`：本地 SSE 提供 search → target → stop 脚本，核对真实请求的工具名、结果和调用计数。覆盖放行、后台 ASK、搜索 deny、PreToolUse 拦截；后一对断言目标定义从未出现。
+- [ ] `mvn -pl springai-code-tui -am test -Dtest='OfficialDiscovery*Test,ToolSearch*Test' -Dsurefire.failIfNoSpecifiedTests=false` 确认未装饰的官方搜索未遵守本地规则。
+- [ ] 在 `DiscoveryCandidate.Factory` 注入 `UnaryOperator<ToolCallback>`；模型和官方引用解析仍用 toolSearchTool，审批与事件沿用项目名 ToolSearch。目标使用原 MCP 装饰器，后台上下文透传。
+- [ ] 复跑定向及上方全量离线命令，审查后提交。仍仅限测试，不以单一 provider 的模拟结果作为上线依据。

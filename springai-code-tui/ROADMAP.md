@@ -4,6 +4,8 @@
 
 按编号逐项推进。`[ ]` 表示未验收；每项完成后勾选并链接验证记录。优先级不是版本承诺。当前项：**P0.2.1 官方工具发现机制验证与重构**。
 
+[P0.2.1 第二批 HTTP 验证](../docs/superpowers/plans/2026-12-28-official-tool-discovery.md)：`OfficialDiscoveryWireTest` 用本地 SSE 和智谱适配器检查请求体，验证目标放行、后台显式 ASK 就地拒绝、搜索 deny、搜索前 Hook 拦截。官方名 `toolSearchTool` 在权限与事件层映射为 `ToolSearch`，未映射时后两项均红。定向 23 通过，离线 2909 通过、25 跳过；尚非在线任务或完整生产装配验证。
+
 [P0.2.1 首批离线对照与命令](../docs/superpowers/plans/2026-12-28-official-tool-discovery.md)：`OfficialDiscoveryTest` 12 项，连同现有工具发现测试共 19 项通过；两模块离线 2905 通过、25 跳过。默认顺序下，新请求选工具时尚无历史，模型端已有历史；显式传历史时能复用仍获授权的命中。两服务同短名的双文档夹具中，Lucene 默认阈值滤掉两项，取消阈值可区分执行；不据此更改默认值。候选仅在测试范围，生产接线和真实任务尚未验收。
 
 [P0.2 验证记录与命令](../docs/superpowers/plans/2026-12-28-mcp-tool-search.md)：关闭真机门控后执行 `clean test`，两模块共 2893 通过、25 跳过。`ToolSearchWireTest` 在本地 HTTP 服务检查三次请求：目标工具出现次数为 0、1、0，隐藏工具始终为 0。阻塞与流式循环、并发隔离、审批和搜索钩子另有离线测试。未做真实模型成本对比。[配置指南](docs/guide/mcp.md)
