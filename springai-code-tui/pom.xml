@@ -64,22 +64,19 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-client-chat</artifactId>
         </dependency>
-        <!-- 官方工具发现对照实验，不能把评测依赖带入发行包。 -->
+        <!-- 官方工具发现试用路径；Lucene 是上游可选依赖，显式对齐 2.1.1 的版本。 -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-tool-search-advisor</artifactId>
-            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-tool-search-tool</artifactId>
-            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.lucene</groupId>
             <artifactId>lucene-core</artifactId>
             <version>9.12.3</version>
-            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.springaicommunity</groupId>

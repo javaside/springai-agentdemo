@@ -5,6 +5,12 @@
 
 在**项目根**放 `.codetui/mcp.json`（或用户级 `~/.codetui/mcp.json`，两者按 server 名合并、项目级优先），列出要连接的 MCP server。启动时自动连接并把其工具交给智能体；**无此文件则不启用 MCP，一切照常**。
 
+### 试用 Spring AI 官方工具发现与 Lucene
+
+启动前设置 `CODETUI_TOOL_SEARCH_STRATEGY=lucene`，重启后生效。省略或设为 `legacy` 使用原有子串搜索。两种模式都需要至少一个已连接且获准的 `deferred` 工具才会向模型提供搜索入口。无需配置 Embedding，不会把工具清单发送给额外的向量服务。
+
+Lucene 模式下，模型看到官方 `toolSearchTool`，本地权限规则和 Hooks 仍写 `ToolSearch`。可用 `browser screenshot` 等多词查询，使用完整注册名准确定位；最多返回 5 个。`/context` 中的搜索入口名称可用于确认模式。用户不必自行输入工具名，正常描述任务即可。
+
 ### 按需发现工具
 
 每个 stdio 或 HTTP 服务可选 `exposure`。以下示例中，文件工具直接提供，浏览器工具按需发现：

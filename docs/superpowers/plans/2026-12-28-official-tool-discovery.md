@@ -50,3 +50,9 @@ env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DA
 - [ ] 新增 `OfficialDiscoverySessionTest.java`，用 `@TempDir` 和项目 FileSessionRepository 写入真实搜索结果，重开仓库并分叉。验证分叉只有新授权工具，父会话不被改写。
 - [ ] 复用 `OfficialDiscoveryTest.Script`；先确认原内存夹具不能跨实例恢复，再改为可注入 SessionService。使用项目有界压缩策略和固定摘要，验证包含旧注册名的摘要不产生授权，压缩后可重新发现。
 - [ ] 同步、流式都跑 Task 2 的定向命令及离线回归。测试不用真实模型，不更改用户会话。
+
+### Task 5: 生产 opt-in
+
+- [ ] 参数化 `ToolSearchWireTest` 验证 legacy 与 lucene 首包、工具发现和下一回合；验证阻塞子任务、无候选和旧权限规则。先跑 Task 2 定向命令，确认官方入口缺失。
+- [ ] 将三项依赖转为编译范围。`McpRegistry` 在启动时选择策略，`ToolSearch` 提供派发快照和装饰器；`McpDiscoveryAdvisor` 基于官方初始化与每轮选择，`AgentTools`、`SubagentRunner` 注入，`CodingAgent` 计量实际定义。仅选择 lucene 的路径改变。
+- [ ] 定向及离线全量回归、审查、验证 dist 实际包含依赖、更新 MCP 指南和路线图后提交。无真实模型数据不切默认。

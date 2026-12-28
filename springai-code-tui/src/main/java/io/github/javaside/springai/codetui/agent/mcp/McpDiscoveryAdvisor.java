@@ -1,0 +1,172 @@
+package io.github.javaside.springai.codetui.agent.mcp;
+
+import io.github.javaside.springai.codetui.agent.tools.RenamedToolCallback;
+import io.github.javaside.springai.codetui.agent.tools.TurnToolLimitWiring;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.advisor.ToolCallingAdvisor;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisorChain;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
+import org.springframework.ai.chat.client.advisor.toolsearch.ToolSearchToolCallingAdvisor;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.model.tool.ToolExecutionEligibilityChecker;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.ai.tool.method.MethodToolCallbackProvider;
+import org.springframework.ai.tool.toolsearch.*;
+import org.springframework.ai.tool.toolsearch.eviction.LruEvictionStrategy;
+import org.springframework.ai.tool.toolsearch.index.lucene.LuceneToolIndex;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.*;
+import java.util.function.UnaryOperator;
+
+/** 仅在本次授权快照存在延迟工具时挂载；由官方 Advisor 管理索引指纹、发现和执行循环。 */
+public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
+    public static final String SCOPE = McpDiscoveryAdvisor.class.getName() + ".scope";
+    private static final String SNAPSHOT = McpDiscoveryAdvisor.class.getName() + ".snapshot";
+    private static final int LIMIT = 5;
+    private static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    private record Snapshot(List<ToolCallback> direct, ToolSearch search) { }
+
+    private final Names index;
+    private final ToolDefinition searchDefinition;
+
+    private McpDiscoveryAdvisor(ToolExecutionEligibilityChecker checker, Names index) {
+        super(TurnToolLimitWiring.create(), ToolCallingAdvisor.DEFAULT_ORDER, checker, index,
+                "\nUse toolSearchTool to discover optional MCP tools by service, name or capability. "
+                + "Call a discovered tool by its full name in the next request.", true, LIMIT, true,
+                SCOPE, new LruEvictionStrategy(32));
+        this.index = index;
+        this.searchDefinition = MethodToolCallbackProvider.builder().toolObjects(new ToolSearchTool(index, LIMIT))
+                .build().getToolCallbacks()[0].getToolDefinition();
+    }
+
+    private static final class Builder extends ToolCallingAdvisor.Builder<Builder> {
+        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), new Names()); }
+    }
+    public static McpDiscoveryAdvisor create() { return new Builder().build(); }
+    ToolDefinition definition() { return searchDefinition; }
+    public void close() {
+        try { index.delegate.close(); }
+        catch (java.io.IOException error) {
+            org.slf4j.LoggerFactory.getLogger(McpDiscoveryAdvisor.class).warn("关闭工具索引失败", error);
+        }
+    }
+
+    @Override protected ChatClientRequest doInitializeLoop(ChatClientRequest request, CallAdvisorChain chain) {
+        return super.doInitializeLoop(indexOnly(request), chain);
+    }
+    @Override protected ChatClientRequest doInitializeLoopStream(ChatClientRequest request, StreamAdvisorChain chain) {
+        return super.doInitializeLoopStream(indexOnly(request), chain);
+    }
+
+    private ChatClientRequest indexOnly(ChatClientRequest request) {
+        var options = (ToolCallingChatOptions) request.prompt().getOptions();
+        var all = options.getToolCallbacks();
+        var search = all.stream().filter(ToolSearch.class::isInstance).map(ToolSearch.class::cast).findFirst().orElseThrow();
+        var direct = all.stream().filter(t -> !(t instanceof ToolSearch)).toList();
+        request.context().put(SNAPSHOT, new Snapshot(direct, search));
+        var optional = options.mutate().toolCallbacks(search.candidates()).build();
+        return request.mutate().prompt(request.prompt().mutate().chatOptions(optional).build()).build();
+    }
+
+    @Override protected ChatClientRequest doBeforeCall(ChatClientRequest request, CallAdvisorChain chain) {
+        return prepare(request, r -> super.doBeforeCall(r, chain));
+    }
+    @Override protected ChatClientRequest doBeforeStream(ChatClientRequest request, StreamAdvisorChain chain) {
+        return prepare(request, r -> super.doBeforeStream(r, chain));
+    }
+
+    private ChatClientRequest prepare(ChatClientRequest request, UnaryOperator<ChatClientRequest> select) {
+        var original = request.prompt();
+        var snapshot = (Snapshot) request.context().get(SNAPSHOT);
+        // 搜索被拒、限流或同批工具失败时，2.1.1 会把错误文本当作 JSON 名单解析。
+        // 只给选择器过滤后的引用，原始消息和调用 ID 必须原样交还模型。
+        List<Message> view = new ArrayList<>();
+        for (Message message : original.getInstructions()) {
+            if (!(message instanceof ToolResponseMessage result)) {
+                view.add(message);
+                continue;
+            }
+            var valid = result.getResponses().stream().filter(r -> !"toolSearchTool".equalsIgnoreCase(r.name())
+                    || validReferences(r.responseData())).toList();
+            if (!valid.isEmpty()) view.add(ToolResponseMessage.builder().responses(valid).build());
+        }
+        var selected = select.apply(request.mutate().prompt(original.mutate().messages(view).build()).build());
+        var options = (ToolCallingChatOptions) selected.prompt().getOptions();
+        List<ToolCallback> callbacks = new ArrayList<>(snapshot.direct());
+        options.getToolCallbacks().stream().sorted(Comparator.comparing(t -> t.getToolDefinition().name())).forEach(t -> {
+            if ("toolSearchTool".equals(t.getToolDefinition().name())) {
+                var local = new RenamedToolCallback(t, "ToolSearch", null);
+                callbacks.add(new RenamedToolCallback(snapshot.search().decorateSearch(local), "toolSearchTool", null));
+            } else callbacks.add(t);
+        });
+        return selected.mutate().prompt(original.mutate().chatOptions(options.mutate().toolCallbacks(callbacks).build()).build()).build();
+    }
+
+    static boolean validReferences(String value) {
+        if (value == null || value.isBlank()) return false;
+        try {
+            var parsed = JSON.readTree(value);
+            if (!parsed.isArray()) return false;
+            for (var ref : parsed) if (!ref.isString() || ref.asString().isBlank()) return false;
+            return true;
+        } catch (JacksonException malformed) { return false; }
+    }
+
+    /** 完整名始终是身份；补充分词文本，避免短名相同的服务互相覆盖。 */
+    static final class Names implements ToolIndex {
+        // 小集合内所有工具命中同一个词时得分可能只有 0.166，低于默认阈值 0.25。
+        private final LuceneToolIndex delegate = new LuceneToolIndex(0.0f);
+        private static ToolReference document(ToolReference ref) {
+            String name = ref.toolName();
+            String text = name.startsWith("mcp__") ? name.substring(5) : name;
+            int split = text.indexOf("__");
+            if (split >= 0) text = text.substring(split + 2) + " " + text.substring(0, split);
+            // 注册名不含空格。最后一个词保留完整身份，前面的操作和服务名参与 Lucene 名称评分。
+            return new ToolReference(text.replace('_', ' ') + " " + name, ref.relevanceScore(), ref.summary());
+        }
+        // 词频评分不能保证精确名称排第一；按作用域保留原始身份，也避免把索引文本发给模型。
+        private final Map<String, List<ToolReference>> originals = new java.util.concurrent.ConcurrentHashMap<>();
+        public void indexTool(String scope, ToolReference ref) { indexTools(scope, List.of(ref)); }
+        @Override public void indexTools(String scope, List<ToolReference> refs) {
+            delegate.indexTools(scope, refs.stream().map(Names::document).toList());
+            originals.merge(scope, List.copyOf(refs), (old, added) -> {
+                var joined = new ArrayList<>(old);
+                joined.addAll(added);
+                return List.copyOf(joined);
+            });
+        }
+        public ToolSearchResponse search(ToolSearchRequest request) {
+            String query = Objects.toString(request.query(), "").strip();
+            if (!query.startsWith("mcp__")) query = query.replace('_', ' ');
+            if (query.isBlank()) return new ToolSearchResponse(List.of(), 0, null);
+            int limit = request.maxResults() == null ? LIMIT : Math.max(1, Math.min(LIMIT, request.maxResults()));
+            var catalog = originals.getOrDefault(request.sessionId(), List.of());
+            if (catalog.isEmpty()) return new ToolSearchResponse(List.of(), 0, null);
+            Map<String, ToolReference> ranked = new LinkedHashMap<>();
+            for (var ref : catalog) {
+                String name = ref.toolName();
+                if (name.equalsIgnoreCase(request.query().strip())) return new ToolSearchResponse(List.of(ref), 1, null);
+                int separator = name.lastIndexOf("__");
+                String operation = separator < 0 ? name : name.substring(separator + 2);
+                if (operation.replace('_', ' ').equalsIgnoreCase(query)) ranked.put(name, ref);
+            }
+            var hits = delegate.search(new ToolSearchRequest(request.sessionId(), query, limit, request.categoryFilter()));
+            for (var ref : hits.toolReferences()) {
+                String key = ref.toolName();
+                String name = key.substring(key.lastIndexOf(' ') + 1);
+                ranked.putIfAbsent(name, new ToolReference(name, ref.relevanceScore(), ref.summary()));
+            }
+            return new ToolSearchResponse(ranked.values().stream().limit(limit).toList(), ranked.size(), hits.searchMetadata());
+        }
+        public void clearIndex(String scope) {
+            originals.remove(scope);
+            delegate.clearIndex(scope);
+        }
+    }
+}

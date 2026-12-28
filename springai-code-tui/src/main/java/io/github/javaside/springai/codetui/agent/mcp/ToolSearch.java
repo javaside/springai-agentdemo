@@ -11,6 +11,13 @@ import org.springframework.ai.tool.definition.ToolDefinition;
 
 public final class ToolSearch implements ToolCallback {
     private final ToolCallback decorated;
+    private final UnaryOperator<ToolCallback> decorator;
+
+    List<ToolCallback> candidates() {
+        return groups.values().stream().flatMap(List::stream).toList();
+    }
+
+    ToolCallback decorateSearch(ToolCallback callback) { return decorator.apply(callback); }
     private final Map<String, List<ToolCallback>> groups;
     private final Set<ToolCallback> selected = new LinkedHashSet<>();
     private static final ToolDefinition DEFINITION = DefaultToolDefinition.builder().name("ToolSearch")
@@ -21,6 +28,7 @@ public final class ToolSearch implements ToolCallback {
 
     ToolSearch(Map<String, List<ToolCallback>> groups, UnaryOperator<ToolCallback> decorator) {
         this.groups = groups;
+        this.decorator = decorator;
         decorated = decorator.apply(new ToolCallback() {
             public ToolDefinition getToolDefinition() { return DEFINITION; }
             public String call(String input) { return search(input); }

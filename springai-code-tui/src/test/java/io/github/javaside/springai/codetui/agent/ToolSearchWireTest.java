@@ -28,7 +28,10 @@ class ToolSearchWireTest {
         };
     }
 
-    @Test void actualToolsAndDispatchBoundaries(@TempDir Path root) throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"legacy", "lucene"})
+    void actualToolsAndDispatchBoundaries(String strategy, @TempDir Path root) throws Exception {
+        String entry = strategy.equals("lucene") ? "toolSearchTool" : "ToolSearch";
         var mapper = new ObjectMapper();
         List<List<String>> requests = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -36,11 +39,11 @@ class ToolSearchWireTest {
             var body = mapper.readTree(exchange.getRequestBody().readAllBytes());
             var names = new ArrayList<String>();
             for (var t : body.path("tools")) names.add(t.path("function").path("name").asString());
-            boolean search = names.contains("Skill") && requests.isEmpty();
-            if (names.contains("Skill")) requests.add(names);
+            boolean search = requests.isEmpty() || requests.size() == 3;
+            if (names.contains("Skill") || requests.size() >= 3) requests.add(names);
             String delta = search ? """
-                    {"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"ToolSearch","arguments":"{\\"query\\":\\"demo\\"}"}}]}
-                    """.strip() : "{\"role\":\"assistant\",\"content\":\"ok\"}";
+                    {"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"%s","arguments":"{\\"query\\":\\"demo\\"}"}}]}
+                    """.formatted(entry).strip() : "{\"role\":\"assistant\",\"content\":\"ok\"}";
             byte[] response = ("""
                     data: {"id":"x","choices":[{"index":0,"delta":%s,"finish_reason":null}],"created":1,"model":"glm-5.4","object":"chat.completion.chunk"}
 
@@ -60,6 +63,7 @@ class ToolSearchWireTest {
                 """);
         var listener = new SkillToggleWirePropagationTest.RecordingListener();
         var mcp = McpRegistry.initForTest(root, listener, McpConfigLoader.loadAll(null, file));
+        mcp.configureDiscovery(strategy);
         mcp.addConnectedForTest("demo", List.of(tool(NAME)));
         mcp.addConnectedForTest("secret", List.of(tool("mcp__secret__demo")));
         String home = System.setProperty("user.home", root.toString());
@@ -82,19 +86,36 @@ class ToolSearchWireTest {
                 listener.completed.clear();
             }
             assertEquals(3, requests.size());
-            assertEquals(List.of("内置", "ToolSearch", "MCP demo（待发现）"),
+            assertEquals(List.of("内置", entry, "MCP demo（待发现）"),
                     agent.toolCosts().stream().map(c -> c.source()).toList());
             for (int i = 0; i < 3; i++) {
                 var names = requests.get(i);
-                assertEquals(1, Collections.frequency(names, "ToolSearch"));
+                assertEquals(1, Collections.frequency(names, entry));
                 assertEquals(i == 1 ? 1 : 0, Collections.frequency(names, NAME));
                 assertFalse(names.contains("mcp__secret__demo"));
                 assertEquals(names.size(), new HashSet<>(names).size(), names.toString());
             }
+            var open = new SubagentSpec("x", "x", "x", List.of(), List.of(), null, List.of());
+            assertEquals("ok", rt.subagentRunner().run(open, "demo", "find", 1L));
+            assertEquals(5, requests.size());
+            assertTrue(requests.get(3).contains(entry));
+            assertFalse(requests.get(3).contains(NAME));
+            assertEquals(1, Collections.frequency(requests.get(4), NAME));
             var named = new SubagentSpec("x", "x", "x", List.of(NAME, "mcp__secret__demo"), List.of(), null, List.of());
             assertEquals(List.of(NAME), rt.subagentRunner().effectiveTools(named).stream().map(t -> t.getToolDefinition().name()).toList());
             var deny = new SubagentSpec("x", "x", "x", List.of(), List.of(NAME), null, List.of());
             assertTrue(rt.subagentRunner().effectiveTools(deny).stream().noneMatch(t -> t.getToolDefinition().name().equals("ToolSearch")));
+            assertEquals("ok", rt.subagentRunner().run(deny, "no tools", "deny", 2L));
+            assertFalse(requests.get(5).contains(entry));
+            assertFalse(requests.get(5).contains(NAME));
+            mcp.reload(List.of());
+            agent.submit("no mcp");
+            for (int j = 0; j < 2000 && listener.errors.isEmpty() && listener.completed.isEmpty(); j++) Thread.sleep(10);
+            assertTrue(listener.errors.isEmpty());
+            assertFalse(listener.completed.isEmpty());
+            assertTrue(requests.get(6).contains("Read"));
+            assertFalse(requests.get(6).contains(entry));
+            assertFalse(requests.get(6).contains(NAME));
         } finally {
             server.stop(0);
             mcp.close();

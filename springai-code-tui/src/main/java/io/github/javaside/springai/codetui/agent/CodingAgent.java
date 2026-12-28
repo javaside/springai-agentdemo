@@ -169,7 +169,7 @@ public final class CodingAgent implements SubmitHandler {
             var groups = mcpRegistry.authorizedGroups(false);
             var deferred = io.github.javaside.springai.codetui.agent.mcp.McpServerConfig.Exposure.DEFERRED;
             if (groups.stream().anyMatch(group -> group.exposure() == deferred)) {
-                var search = io.github.javaside.springai.codetui.agent.mcp.ToolSearch.definition();
+                var search = mcpRegistry.searchDefinition();
                 rows.add(new ToolCost(search.name(), 1, ToolCost.definitionTokens(search, tokenCountEstimator::estimate)));
             }
             for (var group : groups) {
@@ -645,10 +645,15 @@ public final class CodingAgent implements SubmitHandler {
             if (outboundUser != null) {
                 spec = spec.user(outboundUser);
             }
-            // MCP 工具快照注入（每轮重取 activeTools——与冷流重走语义一致，/mcp 启停即时生效）。
-            Object[] mcpTools = mcpRegistry == null ? null : mcpRegistry.toolsForDispatch(name -> true, false).toArray();
-            if (mcpTools != null && mcpTools.length > 0) {
-                spec = spec.tools(mcpTools);
+            // 只在本轮有已授权的延迟工具时替代默认工具循环。
+            if (mcpRegistry != null) {
+                var mcpTools = mcpRegistry.toolsForDispatch(name -> true, false);
+                if (!mcpTools.isEmpty()) spec = spec.tools(mcpTools.toArray());
+                if (mcpRegistry.discovery() != null && mcpTools.stream().anyMatch(
+                        io.github.javaside.springai.codetui.agent.mcp.ToolSearch.class::isInstance)) {
+                    spec = spec.advisors(mcpRegistry.discovery()).advisors(a -> a.param(
+                            io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.SCOPE, sidSnapshot));
+                }
             }
             return spec
                     .options(perRequestOptions.mutate())   // 每次请求按当前所选模型覆盖（mutate 回 native builder，保留 maxTokens 等）
@@ -1335,6 +1340,7 @@ public final class CodingAgent implements SubmitHandler {
     public void deleteSession(String sessionId) {
         if (sessionRepository != null && sessionId != null) {
             sessionRepository.delete(sessionId);
+            if (mcpRegistry != null && mcpRegistry.discovery() != null) mcpRegistry.discovery().evictSession(sessionId);
         }
     }
 

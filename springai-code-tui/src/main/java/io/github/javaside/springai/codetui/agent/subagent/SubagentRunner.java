@@ -6,6 +6,8 @@ import io.github.javaside.springai.codetui.agent.llm.RetryPolicy;
 import io.github.javaside.springai.codetui.agent.llm.RetryingChatModel;
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskRegistry;
 import io.github.javaside.springai.codetui.agent.mcp.McpRegistry;
+import io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor;
+import io.github.javaside.springai.codetui.agent.mcp.ToolSearch;
 import io.github.javaside.springai.codetui.agent.media.MediaExternalizingCallback;
 import io.github.javaside.springai.codetui.agent.media.VisionBudget;
 import io.github.javaside.springai.codetui.agent.permission.PermissionMode;
@@ -359,22 +361,27 @@ public final class SubagentRunner implements UiChangeSource {
         // 链序 Vision(Retrying(raw))：Vision 在最外层，故瞬态重试复用同一个已物化 Prompt、
         // 不会重复解码与重复扣额度；400 拒图降级落在 Vision 的 catch 分支里。
         ChatModel model = vision == null ? base : vision.decorate(base, selection, dispatchBudget);
+        var callbacks = effectiveTools(spec);
+        boolean official = mcpRegistry != null && mcpRegistry.discovery() != null;
+        var discovery = official && callbacks.stream().anyMatch(ToolSearch.class::isInstance)
+                ? McpDiscoveryAdvisor.create() : null;
         ChatClient client = ChatClient.builder(
-                        new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(model),
+                        official ? model : new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(model),
                         ObservationRegistry.NOOP, null, null,
                         ToolCallingAdvisor.builder().toolCallingManager(TurnToolLimitWiring.create()))
-                .defaultTools(effectiveTools(spec).toArray())
-                .build();
+                .defaultTools(callbacks.toArray()).build();
         ChatOptions options = selection.options();
-        String result = client.prompt()
-                .system(effectiveSystemPrompt(spec))
-                .user(prompt)
-                // .options 接收 native builder（与 CodingAgent.submit 一致，mutate 保留 maxTokens 等）
-                .options(options.mutate())
-                .toolContext(ctx)
-                .call()
-                .content();
-        return result == null ? "" : result;
+        var request = client.prompt().system(effectiveSystemPrompt(spec)).user(prompt)
+                .options(options.mutate()).toolContext(ctx);
+        // 每次派发独立持有索引，不与主会话竞争 LRU 或复用其他子任务的候选。
+        String scope = discovery == null ? null : java.util.UUID.randomUUID().toString();
+        try {
+            if (discovery != null) request = request.advisors(discovery).advisors(a -> a.param(McpDiscoveryAdvisor.SCOPE, scope));
+            String result = request.call().content();
+            return result == null ? "" : result;
+        } finally {
+            if (discovery != null) discovery.close();
+        }
     }
 
     /**
