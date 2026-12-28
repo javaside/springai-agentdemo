@@ -43,7 +43,8 @@ public final class McpConfigLoader {
         for (McpServerConfig c : parseFile(userFile)) {
             merged.put(c.name(), c);
         }
-        for (McpServerConfig c : parseFile(projectFile)) {
+        for (McpServerConfig c : parseFileAll(projectFile, merged::remove)) {
+            if (!c.enabled()) continue;
             merged.put(c.name(), c);
         }
         return new ArrayList<>(merged.values());
@@ -79,7 +80,7 @@ public final class McpConfigLoader {
         for (McpServerConfig c : parseFileAll(userFile)) {
             merged.put(c.name(), new LoadedServer(c, ConfigSource.USER, userFile));
         }
-        for (McpServerConfig c : parseFileAll(projectFile)) {
+        for (McpServerConfig c : parseFileAll(projectFile, merged::remove)) {
             merged.put(c.name(), new LoadedServer(c, ConfigSource.PROJECT, projectFile));
         }
         return List.copyOf(merged.values());
@@ -96,6 +97,10 @@ public final class McpConfigLoader {
     }
 
     private static List<McpServerConfig> parseFileAll(Path file) {
+        return parseFileAll(file, ignored -> { });
+    }
+
+    private static List<McpServerConfig> parseFileAll(Path file, java.util.function.Consumer<String> mask) {
         if (file == null || !Files.isRegularFile(file)) {
             return List.of();
         }
@@ -114,7 +119,16 @@ public final class McpConfigLoader {
         servers.properties().forEach(entry -> {
             McpServerConfig cfg;
             try {
-                cfg = parseEntry(entry.getKey(), entry.getValue());
+                JsonNode node = entry.getValue();
+                if (node.has("exposure")) {
+                    var mode = node.get("exposure");
+                    if (!mode.isString() || !List.of("direct", "deferred", "hidden").contains(mode.asString())) {
+                        log.warn("MCP server '{}' exposure 非法，忽略该服务及同名下层配置", entry.getKey());
+                        mask.accept(entry.getKey());
+                        return;
+                    }
+                }
+                cfg = parseEntry(entry.getKey(), node);
             } catch (RuntimeException e) {
                 // Jackson 3 asString()/asBoolean()/asLong() throw on wrong-shaped nodes;
                 // a bad single entry must degrade to skip, never crash startup.
@@ -168,7 +182,12 @@ public final class McpConfigLoader {
             envNode.properties().forEach(e -> env.put(e.getKey(), e.getValue().asString()));
         }
         return new McpServerConfig.StdioServerConfig(name, enabled, timeout,
-                commandNode.asString(), List.copyOf(args), Map.copyOf(env));
+                commandNode.asString(), List.copyOf(args), Map.copyOf(env), exposure(node));
+    }
+
+    private static McpServerConfig.Exposure exposure(JsonNode node) {
+        return node.has("exposure") ? McpServerConfig.Exposure.valueOf(
+                node.get("exposure").asString().toUpperCase(java.util.Locale.ROOT)) : McpServerConfig.Exposure.DIRECT;
     }
 
     private static McpServerConfig parseHttp(String name, JsonNode node,
@@ -198,7 +217,7 @@ public final class McpConfigLoader {
                 }
             }
         }
-        return new McpServerConfig.HttpServerConfig(name, enabled, timeout, url, Map.copyOf(headers));
+        return new McpServerConfig.HttpServerConfig(name, enabled, timeout, url, Map.copyOf(headers), exposure(node));
     }
 
     /**

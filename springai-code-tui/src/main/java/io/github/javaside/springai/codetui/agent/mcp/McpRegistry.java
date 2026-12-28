@@ -462,14 +462,23 @@ public final class McpRegistry implements UiChangeSource {
         return out;
     }
 
-    public synchronized Map<String, List<ToolCallback>> activeToolsByServer() {
-        // 只取快照，避免定义解析与 token 估算阻塞连接回写。
-        Map<String, List<ToolCallback>> groups = new LinkedHashMap<>();
+    public record ToolGroup(String name, McpServerConfig.Exposure exposure, List<ToolCallback> tools) { }
+
+    /** 锁内只复制注册信息，定义解析与授权筛选在锁外完成。 */
+    public synchronized List<ToolGroup> toolGroups() {
+        List<ToolGroup> groups = new ArrayList<>();
         entries.forEach((name, entry) -> {
-            if (entry.enabled && !entry.tools.isEmpty()) {
-                groups.put(name, List.copyOf(entry.tools));
+            var mode = entry.loaded.config().exposure();
+            if (entry.enabled && !entry.tools.isEmpty() && mode != McpServerConfig.Exposure.HIDDEN) {
+                groups.add(new ToolGroup(name, mode, List.copyOf(entry.tools)));
             }
         });
+        return List.copyOf(groups);
+    }
+
+    public Map<String, List<ToolCallback>> activeToolsByServer() {
+        Map<String, List<ToolCallback>> groups = new LinkedHashMap<>();
+        for (var group : toolGroups()) groups.put(group.name(), group.tools());
         return groups;
     }
 
@@ -477,7 +486,7 @@ public final class McpRegistry implements UiChangeSource {
     public synchronized List<ToolCallback> activeTools() {
         List<ToolCallback> out = new ArrayList<>();
         for (Entry e : entries.values()) {
-            if (e.enabled) {
+            if (e.enabled && e.loaded.config().exposure() == McpServerConfig.Exposure.DIRECT) {
                 out.addAll(e.tools);
             }
         }
