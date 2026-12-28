@@ -67,6 +67,8 @@ public final class ToolRegistry {
         // 官方会话召回工具：只读当前会话自己的事件日志（关键词子串匹配），无外部副作用、无路径入参；
         // 不登记会落 UNKNOWN→DEFAULT 档每搜一次原文就弹一次审批，而它连文件都不碰。
         put("conversation_search", ToolCategory.INTERNAL, null, false);
+        // 搜索只读已授权的本地定义，命中不代替实际 MCP 调用的审批。
+        put("ToolSearch", ToolCategory.INTERNAL, null, false);
         // ── 记忆工具：路径已被库侧钳在 memories root 内（见类注释） ──
         put("MemoryView",       ToolCategory.INTERNAL, "path", false);
         put("MemoryCreate",     ToolCategory.INTERNAL, "path", false);

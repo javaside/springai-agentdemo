@@ -32,10 +32,33 @@ public final class ToolSearch implements ToolCallback {
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
 
     private synchronized String search(String input) {
-        String query = JSON.readTree(input).path("query").asString("").strip();
-        var matches = groups.getOrDefault(query, List.of());
-        selected.addAll(matches);
-        return matches.stream().map(t -> t.getToolDefinition().name()).toList().toString();
+        String query;
+        try {
+            var node = JSON.readTree(input).path("query");
+            if (!node.isString()) return "[]";
+            query = node.asString().strip().toLowerCase(Locale.ROOT);
+        } catch (tools.jackson.core.JacksonException invalid) {
+            return "请提供 JSON 字符串参数 query";
+        }
+        if (query.isEmpty()) return "[]";
+        Map<String, ToolCallback> exact = new LinkedHashMap<>();
+        Map<String, ToolCallback> partial = new LinkedHashMap<>();
+        groups.forEach((server, tools) -> {
+            boolean byServer = server.toLowerCase(Locale.ROOT).contains(query);
+            for (var tool : tools) {
+                var def = tool.getToolDefinition();
+                String name = def.name().toLowerCase(Locale.ROOT);
+                if (name.equals(query)) exact.putIfAbsent(def.name(), tool);
+                else if (partial.size() < 5 && (byServer || name.contains(query)
+                        || Objects.toString(def.description(), "").toLowerCase(Locale.ROOT).contains(query))) {
+                    partial.putIfAbsent(def.name(), tool);
+                }
+            }
+        });
+        partial.forEach(exact::putIfAbsent);
+        var hits = exact.keySet().stream().limit(5).toList();
+        hits.forEach(name -> selected.add(exact.get(name)));
+        return hits.toString();
     }
 
     private synchronized List<ToolCallback> snapshot() { return List.copyOf(selected); }

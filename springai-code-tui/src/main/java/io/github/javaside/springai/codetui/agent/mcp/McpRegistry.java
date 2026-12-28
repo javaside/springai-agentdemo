@@ -116,6 +116,11 @@ public final class McpRegistry implements UiChangeSource {
     private final MediaArtifactStore mediaStore;
     private final ToolResultMediaHandler mediaHandler;
     private final PermissionEngine permissionEngine;
+    private volatile io.github.javaside.springai.codetui.agent.hooks.HookRegistry searchHooks;
+
+    public void bindSearchHooks(io.github.javaside.springai.codetui.agent.hooks.HookRegistry hooks) {
+        this.searchHooks = hooks;
+    }
 
     /**
      * 已 {@link #close()}。启动期后台连接是<b>唯一</b>能在 close 之后仍拿到一个活 client 的路径——
@@ -460,6 +465,22 @@ public final class McpRegistry implements UiChangeSource {
                     e.tools.size(), shortNames, e.error));
         }
         return out;
+    }
+
+    public List<ToolCallback> toolsForDispatch(java.util.function.Predicate<String> allowed, boolean explicitlySelected) {
+        List<ToolCallback> direct = new ArrayList<>();
+        Map<String, List<ToolCallback>> deferred = new LinkedHashMap<>();
+        for (var group : toolGroups()) {
+            var filtered = group.tools().stream().filter(t -> allowed.test(t.getToolDefinition().name())).toList();
+            if (filtered.isEmpty()) continue;
+            if (explicitlySelected || group.exposure() == McpServerConfig.Exposure.DIRECT) direct.addAll(filtered);
+            else deferred.put(group.name(), filtered);
+        }
+        if (!deferred.isEmpty() && allowed.test("ToolSearch")) {
+            direct.add(new ToolSearch(deferred, raw -> new PermissionCallback(
+                    new ToolEventCallback(raw, listener, null, searchHooks), permissionEngine, listener)));
+        }
+        return direct;
     }
 
     public record ToolGroup(String name, McpServerConfig.Exposure exposure, List<ToolCallback> tools) { }
