@@ -56,3 +56,8 @@ env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DA
 - [ ] 参数化 `ToolSearchWireTest` 验证 legacy 与 lucene 首包、工具发现和下一回合；验证阻塞子任务、无候选和旧权限规则。先跑 Task 2 定向命令，确认官方入口缺失。
 - [ ] 将三项依赖转为编译范围。`McpRegistry` 在启动时选择策略，`ToolSearch` 提供派发快照和装饰器；`McpDiscoveryAdvisor` 基于官方初始化与每轮选择，`AgentTools`、`SubagentRunner` 注入，`CodingAgent` 计量实际定义。仅选择 lucene 的路径改变。
 - [ ] 定向及离线全量回归、审查、验证 dist 实际包含依赖、更新 MCP 指南和路线图后提交。无真实模型数据不切默认。
+
+### Task 6: 按用户要求结束双轨试用
+
+- [ ] 不配置策略直接运行 ToolSearchWireTest，确认原入口测试失败。删除开关、旧检索器、DiscoveryChatModel 和执行层补表，主子统一走官方路径，保留权限别名。
+- [ ] 迁移旧测试，运行定向和离线全量，重建 dist，核实两个包无旧类并在不设置策略时验证生产入口。

@@ -74,11 +74,11 @@ class OfficialDiscoveryWireTest {
         server.start();
         try {
             var model = new ZhipuProvider("offline", "http://127.0.0.1:" + server.getAddress().getPort()).chatModel();
-            var search = new ToolSearch(Map.of("demo", List.of(mcp.decorate(ToolSearchLoopTest.target(TARGET, count)))), gate);
+            var search = mcp.discovery().deferred(List.of(mcp.decorate(ToolSearchLoopTest.target(TARGET, count))), gate);
             var service = DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
             var client = ChatClient.builder(model).defaultAdvisors(SessionMemoryAdvisor.builder(service).build()).build();
             var request = client.prompt().user("test").tools(ToolSearchLoopTest.target("Read", new AtomicInteger()), search)
-                    .advisors(McpDiscoveryAdvisor.create())
+                    .advisors(mcp.discovery())
                     .advisors(a -> a.param(McpDiscoveryAdvisor.SCOPE, "wire")
                             .param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "wire"));
             if (scenario == Scenario.BACKGROUND_ASK) request.toolContext(Map.of(ToolEventCallback.BACKGROUND_TASK_ID_KEY, "bg1"));

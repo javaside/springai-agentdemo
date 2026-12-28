@@ -9,15 +9,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolSearchDispatchTest {
-    private static List<ToolCallback> visible(ToolCallback search) {
-        var prompt = new Prompt("x", ToolCallingChatOptions.builder().toolCallbacks(search).build());
-        return ((ToolCallingChatOptions) ToolSearch.visible(prompt).getOptions()).getToolCallbacks();
+    private static List<String> visible(McpRegistry reg, ToolCallback snapshot, String query) {
+        return ToolSearchLoopTest.discover(reg.discovery(), snapshot, query, false).stream()
+                .map(t -> t.getToolDefinition().name()).toList();
     }
 
     @Test void parallelScopesAndHookBlock(@TempDir Path root) throws Exception {
@@ -25,18 +23,16 @@ class ToolSearchDispatchTest {
         try {
             var a = reg.toolsForDispatch(n -> true, false).get(0);
             var b = reg.toolsForDispatch(n -> true, false).get(0);
-            CompletableFuture.allOf(CompletableFuture.runAsync(() -> a.call("{\"query\":\"read\"}")),
-                    CompletableFuture.runAsync(() -> b.call("{\"query\":\"write\"}"))).join();
-            a.call("{\"query\":\"read\"}");
-            assertEquals(List.of("ToolSearch", "read"), visible(a).stream().map(t -> t.getToolDefinition().name()).toList());
-            assertEquals(List.of("ToolSearch", "write"), visible(b).stream().map(t -> t.getToolDefinition().name()).toList());
+            var first = CompletableFuture.supplyAsync(() -> visible(reg, a, "read"));
+            var second = CompletableFuture.supplyAsync(() -> visible(reg, b, "write"));
+            assertEquals(List.of("read"), first.join());
+            assertEquals(List.of("write"), second.join());
             var hooks = Files.writeString(root.resolve("hooks.json"), """
                     {"hooks":{"PreToolUse":[{"matcher":"ToolSearch","command":"exit 2"}]}}
                     """);
             reg.bindSearchHooks(HookRegistry.load(root, hooks, root.resolve("p"), root.resolve("trust")));
             var blocked = reg.toolsForDispatch(n -> true, false).get(0);
-            assertNotEquals("[read]", blocked.call("{\"query\":\"read\"}"));
-            assertEquals(List.of(blocked), visible(blocked));
+            assertTrue(visible(reg, blocked, "read").isEmpty());
         } finally { reg.close(); }
     }
 
@@ -52,8 +48,7 @@ class ToolSearchDispatchTest {
             var original = reg.decorate(ToolSearchLoopTest.target(ToolSearchLoopTest.TARGET, count));
             reg.addConnectedForTest("demo", List.of(original));
             var search = reg.toolsForDispatch(n -> true, false).get(0);
-            search.call("{\"query\":\"demo\"}");
-            var found = visible(search).get(1);
+            var found = ToolSearchLoopTest.discover(reg.discovery(), search, "demo", false).get(0);
             assertSame(original, found);
             engine.addSessionRule(new PermissionRule(ToolSearchLoopTest.TARGET, null, PermissionBehavior.DENY, RuleScope.SESSION));
             assertTrue(reg.toolsForDispatch(n -> true, false).isEmpty());

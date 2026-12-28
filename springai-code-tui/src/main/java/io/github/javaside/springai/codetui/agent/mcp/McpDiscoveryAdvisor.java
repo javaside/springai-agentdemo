@@ -30,7 +30,18 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     private static final String SNAPSHOT = McpDiscoveryAdvisor.class.getName() + ".snapshot";
     private static final int LIMIT = 5;
     private static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
-    private record Snapshot(List<ToolCallback> direct, ToolSearch search) { }
+    public static final String POLICY_NAME = "ToolSearch";
+    /** 仅在装配与官方初始化之间传递本轮授权清单。它不是可执行的搜索器。 */
+    record Deferred(List<ToolCallback> candidates, UnaryOperator<ToolCallback> gate, ToolDefinition definition) implements ToolCallback {
+        Deferred { candidates = List.copyOf(candidates); }
+        public ToolDefinition getToolDefinition() { return definition; }
+        public String call(String input) { throw new IllegalStateException("延迟工具必须经官方 Advisor 解析"); }
+    }
+    Deferred deferred(List<ToolCallback> tools, UnaryOperator<ToolCallback> gate) {
+        return new Deferred(tools, gate, searchDefinition);
+    }
+    public static boolean required(List<ToolCallback> tools) { return tools.stream().anyMatch(Deferred.class::isInstance); }
+    private record Snapshot(List<ToolCallback> direct, Deferred search) { }
 
     private final Names index;
     private final ToolDefinition searchDefinition;
@@ -67,8 +78,8 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     private ChatClientRequest indexOnly(ChatClientRequest request) {
         var options = (ToolCallingChatOptions) request.prompt().getOptions();
         var all = options.getToolCallbacks();
-        var search = all.stream().filter(ToolSearch.class::isInstance).map(ToolSearch.class::cast).findFirst().orElseThrow();
-        var direct = all.stream().filter(t -> !(t instanceof ToolSearch)).toList();
+        var search = all.stream().filter(Deferred.class::isInstance).map(Deferred.class::cast).findFirst().orElseThrow();
+        var direct = all.stream().filter(t -> !(t instanceof Deferred)).toList();
         request.context().put(SNAPSHOT, new Snapshot(direct, search));
         var optional = options.mutate().toolCallbacks(search.candidates()).build();
         return request.mutate().prompt(request.prompt().mutate().chatOptions(optional).build()).build();
@@ -101,8 +112,8 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
         List<ToolCallback> callbacks = new ArrayList<>(snapshot.direct());
         options.getToolCallbacks().stream().sorted(Comparator.comparing(t -> t.getToolDefinition().name())).forEach(t -> {
             if ("toolSearchTool".equals(t.getToolDefinition().name())) {
-                var local = new RenamedToolCallback(t, "ToolSearch", null);
-                callbacks.add(new RenamedToolCallback(snapshot.search().decorateSearch(local), "toolSearchTool", null));
+                var local = new RenamedToolCallback(t, POLICY_NAME, null);
+                callbacks.add(new RenamedToolCallback(snapshot.search().gate().apply(local), "toolSearchTool", null));
             } else callbacks.add(t);
         });
         return selected.mutate().prompt(original.mutate().chatOptions(options.mutate().toolCallbacks(callbacks).build()).build()).build();

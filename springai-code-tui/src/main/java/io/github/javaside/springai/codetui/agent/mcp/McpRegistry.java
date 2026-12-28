@@ -172,21 +172,12 @@ public final class McpRegistry implements UiChangeSource {
         return uiVersion.get();
     }
 
-    private McpDiscoveryAdvisor discovery;
-
-    /** 装配时选择；未显式启用时不创建索引。 */
-    public void configureDiscovery(String strategy) {
-        if (strategy == null || strategy.isBlank() || "legacy".equalsIgnoreCase(strategy.strip())) return;
-        if (!"lucene".equalsIgnoreCase(strategy.strip())) {
-            throw new IllegalArgumentException("CODETUI_TOOL_SEARCH_STRATEGY 仅支持 legacy 或 lucene");
-        }
-        discovery = McpDiscoveryAdvisor.create();
-    }
+    private final McpDiscoveryAdvisor discovery = McpDiscoveryAdvisor.create();
 
     public McpDiscoveryAdvisor discovery() { return discovery; }
 
     public org.springframework.ai.tool.definition.ToolDefinition searchDefinition() {
-        return discovery == null ? ToolSearch.definition() : discovery.definition();
+        return discovery.definition();
     }
 
     private McpRegistry(Path root, AgentListener listener, PermissionEngine permissionEngine) {
@@ -206,13 +197,7 @@ public final class McpRegistry implements UiChangeSource {
      *                         MCP 工具在这里就要被装饰，等不到 build。
      */
     public static McpRegistry init(Path root, AgentListener listener, PermissionEngine permissionEngine) {
-        var reg = new McpRegistry(root, listener, permissionEngine);
-        reg.configureDiscovery(System.getenv("CODETUI_TOOL_SEARCH_STRATEGY"));
-        for (var loaded : McpConfigLoader.loadAll(root)) {
-            reg.entries.put(loaded.config().name(), new Entry(loaded));
-        }
-        reg.connectEnabledInParallel();
-        return reg;
+        return init(root, listener, McpConfigLoader.loadAll(root), permissionEngine);
     }
 
     static McpRegistry init(Path root, AgentListener listener, List<McpConfigLoader.LoadedServer> loaded,
@@ -492,15 +477,15 @@ public final class McpRegistry implements UiChangeSource {
 
     public List<ToolCallback> toolsForDispatch(java.util.function.Predicate<String> allowed, boolean explicitlySelected) {
         List<ToolCallback> direct = new ArrayList<>();
-        Map<String, List<ToolCallback>> deferred = new LinkedHashMap<>();
+        List<ToolCallback> deferred = new ArrayList<>();
         for (var group : authorizedGroups(explicitlySelected)) {
             var filtered = group.tools().stream().filter(t -> allowed.test(t.getToolDefinition().name())).toList();
             if (filtered.isEmpty()) continue;
             if (explicitlySelected || group.exposure() == McpServerConfig.Exposure.DIRECT) direct.addAll(filtered);
-            else deferred.put(group.name(), filtered);
+            else deferred.addAll(filtered);
         }
-        if (!deferred.isEmpty() && allowed.test("ToolSearch")) {
-            direct.add(new ToolSearch(deferred, raw -> new PermissionCallback(
+        if (!deferred.isEmpty() && allowed.test(McpDiscoveryAdvisor.POLICY_NAME)) {
+            direct.add(discovery.deferred(deferred, raw -> new PermissionCallback(
                     new ToolEventCallback(raw, listener, null, searchHooks), permissionEngine, listener)));
         }
         return direct;
@@ -741,7 +726,7 @@ public final class McpRegistry implements UiChangeSource {
      */
     public void close() {
         closed = true;
-        if (discovery != null) discovery.close();
+        discovery.close();
         for (ExecutorService pool : connectPools) {
             pool.shutdownNow();
         }

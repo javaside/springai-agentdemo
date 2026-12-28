@@ -649,8 +649,7 @@ public final class CodingAgent implements SubmitHandler {
             if (mcpRegistry != null) {
                 var mcpTools = mcpRegistry.toolsForDispatch(name -> true, false);
                 if (!mcpTools.isEmpty()) spec = spec.tools(mcpTools.toArray());
-                if (mcpRegistry.discovery() != null && mcpTools.stream().anyMatch(
-                        io.github.javaside.springai.codetui.agent.mcp.ToolSearch.class::isInstance)) {
+                if (io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.required(mcpTools)) {
                     spec = spec.advisors(mcpRegistry.discovery()).advisors(a -> a.param(
                             io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.SCOPE, sidSnapshot));
                 }
@@ -1340,7 +1339,7 @@ public final class CodingAgent implements SubmitHandler {
     public void deleteSession(String sessionId) {
         if (sessionRepository != null && sessionId != null) {
             sessionRepository.delete(sessionId);
-            if (mcpRegistry != null && mcpRegistry.discovery() != null) mcpRegistry.discovery().evictSession(sessionId);
+            if (mcpRegistry != null) mcpRegistry.discovery().evictSession(sessionId);
         }
     }
 

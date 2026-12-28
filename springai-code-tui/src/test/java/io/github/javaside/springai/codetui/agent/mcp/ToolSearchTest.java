@@ -14,11 +14,14 @@ class ToolSearchTest {
         var calls = new AtomicInteger();
         var tools = List.of("read1", "read2", "read3", "read4", "read5", "read6", "read").stream()
                 .map(name -> ToolSearchLoopTest.target(name, calls)).toList();
-        var search = new ToolSearch(Map.of("demo", tools), t -> t);
-        assertEquals("[read, read1, read2, read3, read4]", search.call("{\"query\":\"READ\"}"));
-        assertEquals("[read1, read2, read3, read4, read5]", search.call("{\"query\":\"inspect\"}"));
-        assertEquals("[]", search.call("{\"query\":\" \"}"));
-        assertEquals("[]", search.call("{\"query\":\"unknown\"}"));
+        var advisor = McpDiscoveryAdvisor.create();
+        try {
+            var snapshot = advisor.deferred(tools, t -> t);
+            assertEquals(List.of(tools.get(6)), ToolSearchLoopTest.discover(advisor, snapshot, "READ", false));
+            assertEquals(5, ToolSearchLoopTest.discover(advisor, snapshot, "inspect", false).size());
+            assertTrue(ToolSearchLoopTest.discover(advisor, snapshot, " ", false).isEmpty());
+            assertTrue(ToolSearchLoopTest.discover(advisor, snapshot, "unknown", false).isEmpty());
+        } finally { advisor.close(); }
         assertEquals(0, calls.get());
     }
 
@@ -44,7 +47,8 @@ class ToolSearchTest {
                     .stream().map(t -> t.getToolDefinition().name()).toList());
             List<ToolCallback> allowed = reg.toolsForDispatch(n -> !n.equals("write"), false);
             assertEquals(1, allowed.size());
-            assertEquals("[read]", allowed.get(0).call("{\"query\":\"demo\"}"));
+            var hits = ToolSearchLoopTest.discover(reg.discovery(), allowed.get(0), "inspect", false);
+            assertEquals(List.of("read"), hits.stream().map(t -> t.getToolDefinition().name()).toList());
         } finally { reg.close(); }
     }
 }

@@ -28,10 +28,8 @@ class ToolSearchWireTest {
         };
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"legacy", "lucene"})
-    void actualToolsAndDispatchBoundaries(String strategy, @TempDir Path root) throws Exception {
-        String entry = strategy.equals("lucene") ? "toolSearchTool" : "ToolSearch";
+    @Test void actualToolsAndDispatchBoundaries(@TempDir Path root) throws Exception {
+        String entry = "toolSearchTool";
         var mapper = new ObjectMapper();
         List<List<String>> requests = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -63,7 +61,6 @@ class ToolSearchWireTest {
                 """);
         var listener = new SkillToggleWirePropagationTest.RecordingListener();
         var mcp = McpRegistry.initForTest(root, listener, McpConfigLoader.loadAll(null, file));
-        mcp.configureDiscovery(strategy);
         mcp.addConnectedForTest("demo", List.of(tool(NAME)));
         mcp.addConnectedForTest("secret", List.of(tool("mcp__secret__demo")));
         String home = System.setProperty("user.home", root.toString());
@@ -104,7 +101,7 @@ class ToolSearchWireTest {
             var named = new SubagentSpec("x", "x", "x", List.of(NAME, "mcp__secret__demo"), List.of(), null, List.of());
             assertEquals(List.of(NAME), rt.subagentRunner().effectiveTools(named).stream().map(t -> t.getToolDefinition().name()).toList());
             var deny = new SubagentSpec("x", "x", "x", List.of(), List.of(NAME), null, List.of());
-            assertTrue(rt.subagentRunner().effectiveTools(deny).stream().noneMatch(t -> t.getToolDefinition().name().equals("ToolSearch")));
+            assertFalse(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(deny)));
             assertEquals("ok", rt.subagentRunner().run(deny, "no tools", "deny", 2L));
             assertFalse(requests.get(5).contains(entry));
             assertFalse(requests.get(5).contains(NAME));

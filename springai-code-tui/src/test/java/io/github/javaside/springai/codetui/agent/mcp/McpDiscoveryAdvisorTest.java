@@ -14,7 +14,7 @@ class McpDiscoveryAdvisorTest {
         var advisor = McpDiscoveryAdvisor.create();
         try {
             var client = org.springframework.ai.chat.client.ChatClient.builder(m).defaultAdvisors(advisor).build();
-            var search = new ToolSearch(java.util.Map.of("demo", List.of(m.target)), t -> t);
+            var search = advisor.deferred(List.of(m.target), t -> t);
             String name = OfficialDiscoveryTest.TARGET;
             String query = "{\"query\":\"take screenshot\"}";
             m.ask(new org.springframework.ai.chat.messages.AssistantMessage.ToolCall("s", "function", "toolSearchTool", query),

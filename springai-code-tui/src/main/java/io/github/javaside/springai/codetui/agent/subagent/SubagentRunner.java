@@ -7,7 +7,6 @@ import io.github.javaside.springai.codetui.agent.llm.RetryingChatModel;
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskRegistry;
 import io.github.javaside.springai.codetui.agent.mcp.McpRegistry;
 import io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor;
-import io.github.javaside.springai.codetui.agent.mcp.ToolSearch;
 import io.github.javaside.springai.codetui.agent.media.MediaExternalizingCallback;
 import io.github.javaside.springai.codetui.agent.media.VisionBudget;
 import io.github.javaside.springai.codetui.agent.permission.PermissionMode;
@@ -362,11 +361,9 @@ public final class SubagentRunner implements UiChangeSource {
         // 不会重复解码与重复扣额度；400 拒图降级落在 Vision 的 catch 分支里。
         ChatModel model = vision == null ? base : vision.decorate(base, selection, dispatchBudget);
         var callbacks = effectiveTools(spec);
-        boolean official = mcpRegistry != null && mcpRegistry.discovery() != null;
-        var discovery = official && callbacks.stream().anyMatch(ToolSearch.class::isInstance)
-                ? McpDiscoveryAdvisor.create() : null;
+        var discovery = McpDiscoveryAdvisor.required(callbacks) ? McpDiscoveryAdvisor.create() : null;
         ChatClient client = ChatClient.builder(
-                        official ? model : new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(model),
+                        model,
                         ObservationRegistry.NOOP, null, null,
                         ToolCallingAdvisor.builder().toolCallingManager(TurnToolLimitWiring.create()))
                 .defaultTools(callbacks.toArray()).build();

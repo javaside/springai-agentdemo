@@ -4,7 +4,7 @@
 
 按编号逐项推进。`[ ]` 表示未验收；每项完成后勾选并链接验证记录。优先级不是版本承诺。当前项：**P0.2.1 官方工具发现机制验证与重构**。
 
-[P0.2.1 生产试用](docs/guide/mcp.md)：启动设置 `CODETUI_TOOL_SEARCH_STRATEGY=lucene`。主回合和子任务已接官方 Advisor，默认保留 legacy。`ToolSearchWireTest` 验证真实主子装配、限制与移除；`OfficialDiscoveryWireTest` 验证生产 Advisor 的权限和 Hooks；`McpDiscoveryAdvisorTest` 覆盖精确短名及同批错误恢复。定向 37 通过，离线 2923 通过、25 跳过；已检查 dist 依赖。此前会话及并发实验仍在候选夹具，真实模型成本和效果未测，不切换默认。
+[P0.2.1 生产实现](docs/guide/mcp.md)：主回合和子任务统一使用官方 Advisor + Lucene。旧子串搜索和切换开关已删除。以下为试用阶段记录：`ToolSearchWireTest` 验证真实主子装配、限制与移除；`OfficialDiscoveryWireTest` 验证生产 Advisor 的权限和 Hooks；`McpDiscoveryAdvisorTest` 覆盖精确短名及同批错误恢复。定向 37 通过，离线 2923 通过、25 跳过；已检查 dist 依赖。此前会话及并发实验仍在候选夹具，真实模型成本和效果未测。
 
 [P0.2.1 第四批会话验证](../docs/superpowers/plans/2026-12-28-official-tool-discovery.md)：`OfficialDiscoverySessionTest` 用临时文件重开仓库、分叉及有界压缩（固定摘要）。完整历史保留搜索响应，压缩后的活动视图与模型首包只保留摘要和窗口；历史名称不恢复权限，仍可搜索的目标须重新发现。阻塞与流式共 4 项，定向 33 通过，两模块离线 2919 通过、25 跳过。未切换生产实现。
 

@@ -845,9 +845,6 @@ public final class AgentTools {
             ToolCallingAdvisor.Builder<?> toolAdvisorBuilder = ToolCallingAdvisor.builder()
                     .toolCallingManager(TurnToolLimitWiring.create());
             ChatModel mainModel = InterjectingChatModel.wrap(visionModel, interjections);
-            if (mcpRegistry != null && mcpRegistry.discovery() == null) {
-                mainModel = new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(mainModel);
-            }
             ChatClient c = ChatClient.builder(
                     mainModel,
                     ObservationRegistry.NOOP, null, null, toolAdvisorBuilder)

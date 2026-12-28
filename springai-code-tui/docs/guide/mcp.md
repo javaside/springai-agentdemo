@@ -5,18 +5,16 @@
 
 在**项目根**放 `.codetui/mcp.json`（或用户级 `~/.codetui/mcp.json`，两者按 server 名合并、项目级优先），列出要连接的 MCP server。启动时自动连接并把其工具交给智能体；**无此文件则不启用 MCP，一切照常**。
 
-### 试用 Spring AI 官方工具发现与 Lucene
+### Spring AI 官方工具发现与 Lucene
 
-启动前设置 `CODETUI_TOOL_SEARCH_STRATEGY=lucene`，重启后生效。省略或设为 `legacy` 使用原有子串搜索。两种模式都需要至少一个已连接且获准的 `deferred` 工具才会向模型提供搜索入口。无需配置 Embedding，不会把工具清单发送给额外的向量服务。
-
-Lucene 模式下，模型看到官方 `toolSearchTool`，本地权限规则和 Hooks 仍写 `ToolSearch`。可用 `browser screenshot` 等多词查询，使用完整注册名准确定位；最多返回 5 个。`/context` 中的搜索入口名称可用于确认模式。用户不必自行输入工具名，正常描述任务即可。
+无需设置搜索策略或 Embedding。主回合和子任务统一使用官方工具发现与本地 Lucene 检索。至少有一个已连接、获准且需要按需发现的工具时，`/context` 与模型工具表中才会出现 `toolSearchTool`。本地权限规则和 Hooks 的名称仍为 `ToolSearch`。支持 `browser screenshot` 等多词查询和完整注册名定位。
 
 ### 按需发现工具
 
 每个 stdio 或 HTTP 服务可选 `exposure`。以下示例中，文件工具直接提供，浏览器工具按需发现：
 
 - `direct`（省略时默认）：每回合直接提供完整定义。
-- `deferred`：有可搜索的工具时提供 `ToolSearch`。模型用服务名、工具名或说明中的片段（如 `screenshot`）查找，每次最多命中 5 个，精确工具名优先。下一次模型请求才加入命中定义，仍按原名调用和审批。每次新回合、子任务各自重新发现；白名单点名的获准工具直接提供，deny 优先。
+- `deferred`：有可搜索的工具时提供 `toolSearchTool`。模型用服务名、工具名或说明中的片段（如 `screenshot`）查找，每次最多命中 5 个，精确工具名优先。下一次模型请求才加入命中定义，仍按原名调用和审批。每次新回合、子任务各自重新发现；白名单点名的获准工具直接提供，deny 优先。
 - `hidden`：不提供、不参与搜索，白名单也不能恢复。它不会阻止启动进程或连接服务；要停止连接请用 `enabled: false`。
 
 填错策略会忽略该服务，不回退为直接暴露。修改后执行 `/reload`，新回合使用新配置。`/context` 的「待发现」是候选定义的总估算，不代表本次已发送；搜索入口单列。搜索会增加交互轮次，常用的小工具集可保留 `direct`。
