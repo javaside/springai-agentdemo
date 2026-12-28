@@ -61,10 +61,14 @@ class OfficialDiscoveryTest {
             return client(candidate, normalize ? new DiscoveryCandidate.Names() : new LuceneToolIndex());
         }
         ChatClient client(boolean candidate, org.springframework.ai.tool.toolsearch.ToolIndex index) {
+            var sessions = DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
+            return client(candidate, index, sessions);
+        }
+        ChatClient client(boolean candidate, org.springframework.ai.tool.toolsearch.ToolIndex index,
+                          org.springframework.ai.session.SessionService sessions) {
             ToolCallingAdvisor.Builder<?> builder = candidate ? new DiscoveryCandidate.Factory(read, index, historyAtSelection)
                     : ToolSearchToolCallingAdvisor.builder().toolIndex(index).maxResults(5);
             builder.toolCallingManager(TurnToolLimitWiring.create());
-            var sessions = DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
             return ChatClient.builder(this, ObservationRegistry.NOOP, null, null, builder)
                     .defaultAdvisors(SessionMemoryAdvisor.builder(sessions).build()).build();
         }

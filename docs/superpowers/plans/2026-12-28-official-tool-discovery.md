@@ -44,3 +44,9 @@ env -u DEEPSEEK_API_KEY -u BRAVE_API_KEY -u ZHIPU_API_KEY -u BOCHA_API_KEY -u DA
 - [ ] `OfficialDiscoveryScopeTest.java` 以同一个 ChatClient、父会话和共享 Lucene 索引，屏障控制 A 建索引后 B 建索引再放行 A，两个真实搜索响应分别只能包含自己的完整名。先用 Task 2 定向命令确认红灯。
 - [ ] `DiscoveryCandidate.java` 用官方的 sessionIdKeyName 分离记忆键和派发键。旧夹具沿用会话键，独立派发必须显式提供键；并行两路分别走 call 和 stream。验证正常、异常退出均按派发回收，不影响另一派发。
 - [ ] 对固定作用域依次重用同一清单、替换工具、清理重建；断言实际结果和索引重建次数。只用内存回调，不启动 MCP。复跑定向与离线全量，记录实验边界。
+
+### Task 4: 真实会话文件、分叉与压缩
+
+- [ ] 新增 `OfficialDiscoverySessionTest.java`，用 `@TempDir` 和项目 FileSessionRepository 写入真实搜索结果，重开仓库并分叉。验证分叉只有新授权工具，父会话不被改写。
+- [ ] 复用 `OfficialDiscoveryTest.Script`；先确认原内存夹具不能跨实例恢复，再改为可注入 SessionService。使用项目有界压缩策略和固定摘要，验证包含旧注册名的摘要不产生授权，压缩后可重新发现。
+- [ ] 同步、流式都跑 Task 2 的定向命令及离线回归。测试不用真实模型，不更改用户会话。
