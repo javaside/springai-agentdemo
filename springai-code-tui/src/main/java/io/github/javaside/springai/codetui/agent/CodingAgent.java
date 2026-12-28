@@ -23,6 +23,7 @@ import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.scheduler.Schedulers;
 import org.springframework.ai.chat.model.ToolContext;
+import io.github.javaside.springai.codetui.agent.session.ToolCost;
 import org.springframework.ai.tool.ToolCallback;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectingChatModel;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectionText;
@@ -158,6 +159,22 @@ public final class CodingAgent implements SubmitHandler {
     private volatile HookRegistry hookRegistry;
     /** 系统提示词估算 token（装配期快照，每回合固定重发）；contextStats() 分类展示用，单-client 桩路径为 0。 */
     private final long systemPromptTokens;
+    private volatile List<ToolCallback> builtinTools = List.of();
+
+    @Override
+    public List<ToolCost> toolCosts() {
+        var rows = new java.util.ArrayList<ToolCost>();
+        rows.add(ToolCost.estimate("内置", builtinTools, tokenCountEstimator::estimate));
+        if (mcpRegistry != null) {
+            mcpRegistry.activeToolsByServer().forEach((name, tools) ->
+                    rows.add(ToolCost.estimate("MCP " + name, tools, tokenCountEstimator::estimate)));
+        }
+        return List.copyOf(rows);
+    }
+
+    public void bindBuiltinTools(List<ToolCallback> tools) {
+        builtinTools = List.copyOf(tools);
+    }
     private volatile String model = MODELS.get(0).id();   // 运行时可经 /model 切换，对后续回合生效
 
     /** L2 开关（全参构造注入；旧 telescoping 重载默认 ALL——测试必须可控，不读环境变量）。 */

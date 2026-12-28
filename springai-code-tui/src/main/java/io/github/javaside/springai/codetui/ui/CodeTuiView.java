@@ -493,7 +493,7 @@ public final class CodeTuiView extends InlineApp {
                 inner.println(line);
             }
         };
-        this.ctxUsage = new ContextUsage(onSubmit::contextStats, state::pushInfo);
+        this.ctxUsage = new ContextUsage(onSubmit::contextStats, state::pushInfo, onSubmit::toolCosts);
         // ── 事件驱动接线（设计 §6/§13.1）───────────────────────────────────
         // scheduler：coordinator 的按需一次性任务（continuation/preview/resize/animation）与
         // context-usage 防抖共用一个单线程 daemon 池。生产在 run() 后复用 runner().scheduler()

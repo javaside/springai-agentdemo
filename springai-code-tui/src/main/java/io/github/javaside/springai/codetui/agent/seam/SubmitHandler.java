@@ -104,6 +104,9 @@ public interface SubmitHandler {
     /** 当前会话上下文用量快照（/context）。默认空快照，便于回显桩/测试桩省略。 */
     default ContextStats contextStats() { return ContextStats.empty(); }
 
+    /** 只在显式 /context 时读取，避免状态栏刷新触发全量定义估算。 */
+    default List<io.github.javaside.springai.codetui.agent.session.ToolCost> toolCosts() { return List.of(); }
+
     /** 当前技能清单（/skills 面板 / /skill 选择器）。含禁用项（enabled=false），面板据此画 ✓/○。默认空，便于回显桩/测试桩省略。 */
     default List<SkillInfo> skills() { return List.of(); }
 

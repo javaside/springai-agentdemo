@@ -3,6 +3,8 @@ package io.github.javaside.springai.codetui.ui;
 import io.github.javaside.springai.codetui.agent.media.VisionBudget;
 import io.github.javaside.springai.codetui.agent.session.ContextStats;
 
+import io.github.javaside.springai.codetui.agent.session.ToolCost;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -27,7 +29,15 @@ public final class ContextUsage {
     private final Consumer<String> sink;           // 输出：灰色信息行下沉 scrollback
     private volatile ContextStats cached = ContextStats.empty();   // 状态栏节流缓存：refresh 写、suffix 读
 
+    private final Supplier<List<ToolCost>> costs;
+
     public ContextUsage(Supplier<ContextStats> source, Consumer<String> sink) {
+        this(source, sink, java.util.List::of);
+    }
+
+    ContextUsage(Supplier<ContextStats> source, Consumer<String> sink,
+                 Supplier<List<ToolCost>> costs) {
+        this.costs = costs;
         this.source = source;
         this.sink = sink;
     }
@@ -37,6 +47,23 @@ public final class ContextUsage {
      * 只读快照，任何时刻都可查；尚无对话时各项为 0，明确提示「尚无对话历史」。
      */
     void report() {
+        reportSession();
+        List<ToolCost> rows;
+        try {
+            rows = costs.get();
+        } catch (RuntimeException unavailable) {
+            // 外部定义可能包含敏感说明，异常文本不回显到终端。
+            sink.accept("  工具定义：当前估算不可用");
+            return;
+        }
+        if (rows.isEmpty()) return;
+        sink.accept("  工具定义（当前配置估算，不计入上下文占用）：");
+        for (ToolCost row : rows) {
+            sink.accept(String.format("    %s：%,d 个 · %,d token", row.source(), row.count(), row.tokens()));
+        }
+    }
+
+    private void reportSession() {
         ContextStats s = source.get();
         if (s == null) s = ContextStats.empty();
         sink.accept("📊 上下文用量");

@@ -19,6 +19,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 缓存刷新容错。全程无 tamboui 类型（本类是零 UI 依赖的接缝）。
  */
 class ContextUsageTest {
+    @Test
+    void definitionsOnlyOnExplicitReportEvenBeforeFirstMessage() {
+        var calls = new AtomicInteger();
+        var sink = new RecordingSink();
+        var usage = new ContextUsage(ContextStats::empty, sink, () -> {
+            calls.incrementAndGet();
+            return List.of(new io.github.javaside.springai.codetui.agent.session.ToolCost("MCP demo", 2, 123));
+        });
+        usage.refresh();
+        usage.suffix();
+        assertEquals(0, calls.get());
+        usage.report();
+        assertEquals(1, calls.get());
+        assertTrue(sink.lines.contains("    MCP demo：2 个 · 123 token"));
+    }
+
+    @Test
+    void estimationFailureDoesNotHideUsageOrLeakExceptionText() {
+        var sink = new RecordingSink();
+        new ContextUsage(ContextUsageTest::full, sink, () -> { throw new IllegalStateException("private"); }).report();
+        assertTrue(sink.lines.stream().anyMatch(line -> line.contains("上下文占用：")));
+        assertTrue(sink.lines.contains("  工具定义：当前估算不可用"));
+        assertFalse(sink.lines.toString().contains("private"));
+    }
 
     /** 收集 sink 输出的每一行。 */
     private static final class RecordingSink implements Consumer<String> {

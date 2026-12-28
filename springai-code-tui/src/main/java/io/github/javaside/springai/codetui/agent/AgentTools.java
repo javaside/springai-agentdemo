@@ -873,7 +873,8 @@ public final class AgentTools {
                 manualStrategy, tokenCountEstimator, reloadableSkill.skills(), decoratedSkillTool,
                 reloadableSkill, subagentRunner, fileExternalizer, permissionEngine, visionModels,
                 backgroundRegistry, backgroundResults, interjections, goalManager, hooks,
-                systemPromptTokens, bridge, quotaBridge, todoReminder, subagentReloader);
+                systemPromptTokens, bridge, quotaBridge, todoReminder, subagentReloader,
+                Arrays.stream(toolsWithTask).map(ToolCallback.class::cast).toList());
     }
 
     /**
@@ -1244,7 +1245,8 @@ public final class AgentTools {
                                L1ReporterBridge bridge,
                                L1QuotaBridge quotaBridge,
                                TodoStaleReminder todoReminder,
-                               SubagentReloader subagentReloader) {
+                               SubagentReloader subagentReloader,
+                               List<ToolCallback> builtinTools) {
 
         /** 便捷：激活 provider 的 ChatClient（单-provider 用法与旧代码兼容）。 */
         public ChatClient client() { return clients.get(activeProviderId); }
