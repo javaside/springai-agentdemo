@@ -9,11 +9,14 @@ public record ToolCost(String source, int count, long tokens) {
     public static ToolCost estimate(String source, List<ToolCallback> tools, ToIntFunction<String> estimator) {
         long tokens = 0;
         for (ToolCallback tool : tools) {
-            var definition = tool.getToolDefinition();
-            tokens += estimator.applyAsInt(definition.name());
-            tokens += estimator.applyAsInt(definition.description());
-            tokens += estimator.applyAsInt(definition.inputSchema());
+            tokens += definitionTokens(tool.getToolDefinition(), estimator);
         }
         return new ToolCost(source, tools.size(), tokens);
+    }
+
+    public static long definitionTokens(org.springframework.ai.tool.definition.ToolDefinition definition,
+                                        ToIntFunction<String> estimator) {
+        return (long) estimator.applyAsInt(definition.name()) + estimator.applyAsInt(definition.description())
+                + estimator.applyAsInt(definition.inputSchema());
     }
 }

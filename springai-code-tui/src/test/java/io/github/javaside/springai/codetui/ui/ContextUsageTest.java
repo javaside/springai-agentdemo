@@ -32,6 +32,7 @@ class ContextUsageTest {
         assertEquals(0, calls.get());
         usage.report();
         assertEquals(1, calls.get());
+        assertTrue(sink.lines.stream().anyMatch(s -> s.contains("非上次请求实付")));
         assertTrue(sink.lines.contains("    MCP demo：2 个 · 123 token"));
     }
 

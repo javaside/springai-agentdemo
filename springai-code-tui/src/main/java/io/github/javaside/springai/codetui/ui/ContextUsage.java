@@ -57,7 +57,7 @@ public final class ContextUsage {
             return;
         }
         if (rows.isEmpty()) return;
-        sink.accept("  工具定义（当前配置估算，不计入上下文占用）：");
+        sink.accept("  工具定义（当前配置估算，非上次请求实付，不计入上下文占用）：");
         for (ToolCost row : rows) {
             sink.accept(String.format("    %s：%,d 个 · %,d token", row.source(), row.count(), row.tokens()));
         }

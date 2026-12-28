@@ -26,6 +26,8 @@ public final class ToolSearch implements ToolCallback {
             public String call(String input) { return search(input); }
         });
     }
+    /** 只为本地估算提供定义，不持有任何候选或派发状态。 */
+    public static ToolDefinition definition() { return DEFINITION; }
     public ToolDefinition getToolDefinition() { return DEFINITION; }
     public String call(String input) { return decorated.call(input); }
     public String call(String input, ToolContext context) { return decorated.call(input, context); }

@@ -82,6 +82,8 @@ class ToolSearchWireTest {
                 listener.completed.clear();
             }
             assertEquals(3, requests.size());
+            assertEquals(List.of("内置", "ToolSearch", "MCP demo（待发现）"),
+                    agent.toolCosts().stream().map(c -> c.source()).toList());
             for (int i = 0; i < 3; i++) {
                 var names = requests.get(i);
                 assertEquals(1, Collections.frequency(names, "ToolSearch"));

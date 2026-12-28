@@ -166,8 +166,16 @@ public final class CodingAgent implements SubmitHandler {
         var rows = new java.util.ArrayList<ToolCost>();
         rows.add(ToolCost.estimate("内置", builtinTools, tokenCountEstimator::estimate));
         if (mcpRegistry != null) {
-            mcpRegistry.activeToolsByServer().forEach((name, tools) ->
-                    rows.add(ToolCost.estimate("MCP " + name, tools, tokenCountEstimator::estimate)));
+            var groups = mcpRegistry.toolGroups();
+            var deferred = io.github.javaside.springai.codetui.agent.mcp.McpServerConfig.Exposure.DEFERRED;
+            if (groups.stream().anyMatch(group -> group.exposure() == deferred)) {
+                var search = io.github.javaside.springai.codetui.agent.mcp.ToolSearch.definition();
+                rows.add(new ToolCost(search.name(), 1, ToolCost.definitionTokens(search, tokenCountEstimator::estimate)));
+            }
+            for (var group : groups) {
+                String label = group.exposure() == deferred ? "（待发现）" : "（直接）";
+                rows.add(ToolCost.estimate("MCP " + group.name() + label, group.tools(), tokenCountEstimator::estimate));
+            }
         }
         return List.copyOf(rows);
     }

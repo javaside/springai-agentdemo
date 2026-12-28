@@ -5,6 +5,16 @@
 
 在**项目根**放 `.codetui/mcp.json`（或用户级 `~/.codetui/mcp.json`，两者按 server 名合并、项目级优先），列出要连接的 MCP server。启动时自动连接并把其工具交给智能体；**无此文件则不启用 MCP，一切照常**。
 
+### 按需发现工具
+
+每个 stdio 或 HTTP 服务可选 `exposure`。以下示例中，文件工具直接提供，浏览器工具按需发现：
+
+- `direct`（省略时默认）：每回合直接提供完整定义。
+- `deferred`：有可搜索的工具时提供 `ToolSearch`。模型用服务名、工具名或说明中的片段（如 `screenshot`）查找，每次最多命中 5 个，精确工具名优先。下一次模型请求才加入命中定义，仍按原名调用和审批。每次新回合、子任务各自重新发现；白名单点名的获准工具直接提供，deny 优先。
+- `hidden`：不提供、不参与搜索，白名单也不能恢复。它不会阻止启动进程或连接服务；要停止连接请用 `enabled: false`。
+
+填错策略会忽略该服务，不回退为直接暴露。修改后执行 `/reload`，新回合使用新配置。`/context` 的「待发现」是候选定义的总估算，不代表本次已发送；搜索入口单列。搜索会增加交互轮次，常用的小工具集可保留 `direct`。
+
 ```json
 {
   "mcpServers": {
@@ -15,6 +25,7 @@
     "chrome-devtools": {
       "command": "npx",
       "args": ["chrome-devtools-mcp@latest"],
+      "exposure": "deferred",
       "env": { "FOO": "bar" },
       "enabled": true,
       "timeoutMs": 20000
