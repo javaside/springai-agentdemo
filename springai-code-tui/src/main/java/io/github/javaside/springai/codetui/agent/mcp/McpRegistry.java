@@ -462,6 +462,17 @@ public final class McpRegistry implements UiChangeSource {
         return out;
     }
 
+    public synchronized Map<String, List<ToolCallback>> activeToolsByServer() {
+        // 只取快照，避免定义解析与 token 估算阻塞连接回写。
+        Map<String, List<ToolCallback>> groups = new LinkedHashMap<>();
+        entries.forEach((name, entry) -> {
+            if (entry.enabled && !entry.tools.isEmpty()) {
+                groups.put(name, List.copyOf(entry.tools));
+            }
+        });
+        return groups;
+    }
+
     /** 当前「已启用且已连接」server 的已装饰工具（每回合快照）。 */
     public synchronized List<ToolCallback> activeTools() {
         List<ToolCallback> out = new ArrayList<>();
