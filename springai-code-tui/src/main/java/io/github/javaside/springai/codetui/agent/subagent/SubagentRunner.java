@@ -360,7 +360,7 @@ public final class SubagentRunner implements UiChangeSource {
         // 不会重复解码与重复扣额度；400 拒图降级落在 Vision 的 catch 分支里。
         ChatModel model = vision == null ? base : vision.decorate(base, selection, dispatchBudget);
         ChatClient client = ChatClient.builder(
-                        model,
+                        new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(model),
                         ObservationRegistry.NOOP, null, null,
                         ToolCallingAdvisor.builder().toolCallingManager(TurnToolLimitWiring.create()))
                 .defaultTools(effectiveTools(spec).toArray())
@@ -751,7 +751,8 @@ public final class SubagentRunner implements UiChangeSource {
     public List<ToolCallback> effectiveTools(SubagentSpec spec) {
         List<ToolCallback> all = new ArrayList<>(tools);
         if (mcpRegistry != null) {
-            all.addAll(mcpRegistry.activeTools());
+            // 必须在构建搜索候选之前过滤；只在外层过滤会让 deny 工具经搜索重新进入模型。
+            all.addAll(mcpRegistry.toolsForDispatch(name -> allowed(spec, name), !spec.allowTools().isEmpty()));
         }
         return filterTools(all, spec);
     }
@@ -761,13 +762,13 @@ public final class SubagentRunner implements UiChangeSource {
         List<ToolCallback> result = new ArrayList<>();
         for (ToolCallback t : all) {
             String name = t.getToolDefinition().name();
-            boolean allowed = spec.allowTools().isEmpty() || spec.allowTools().contains(name);
-            boolean denied = spec.denyTools().contains(name);
-            if (allowed && !denied) {
-                result.add(t);
-            }
+            if (allowed(spec, name)) result.add(t);
         }
         return result;
+    }
+
+    private static boolean allowed(SubagentSpec spec, String name) {
+        return (spec.allowTools().isEmpty() || spec.allowTools().contains(name)) && !spec.denyTools().contains(name);
     }
 
     /** 一次批量委派中的单个子任务：路由后的 spec + 该子任务的 prompt/description。

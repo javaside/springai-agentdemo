@@ -638,7 +638,7 @@ public final class CodingAgent implements SubmitHandler {
                 spec = spec.user(outboundUser);
             }
             // MCP 工具快照注入（每轮重取 activeTools——与冷流重走语义一致，/mcp 启停即时生效）。
-            Object[] mcpTools = mcpRegistry == null ? null : mcpRegistry.activeTools().toArray();
+            Object[] mcpTools = mcpRegistry == null ? null : mcpRegistry.toolsForDispatch(name -> true, false).toArray();
             if (mcpTools != null && mcpTools.length > 0) {
                 spec = spec.tools(mcpTools);
             }

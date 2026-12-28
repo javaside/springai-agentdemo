@@ -1,0 +1,102 @@
+package io.github.javaside.springai.codetui.agent;
+
+import com.sun.net.httpserver.HttpServer;
+import io.github.javaside.springai.codetui.agent.llm.*;
+import io.github.javaside.springai.codetui.agent.mcp.*;
+import io.github.javaside.springai.codetui.agent.subagent.SubagentSpec;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.*;
+import tools.jackson.databind.ObjectMapper;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ToolSearchWireTest {
+    private static final String NAME = "mcp__demo__read";
+    private static ToolCallback tool(String name) {
+        return new ToolCallback() {
+            public ToolDefinition getToolDefinition() {
+                return DefaultToolDefinition.builder().name(name).description("demo").inputSchema("{\"type\":\"object\"}").build();
+            }
+            public String call(String input) { throw new AssertionError("搜索不能执行目标"); }
+        };
+    }
+
+    @Test void actualToolsAndDispatchBoundaries(@TempDir Path root) throws Exception {
+        var mapper = new ObjectMapper();
+        List<List<String>> requests = new CopyOnWriteArrayList<>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            var body = mapper.readTree(exchange.getRequestBody().readAllBytes());
+            var names = new ArrayList<String>();
+            for (var t : body.path("tools")) names.add(t.path("function").path("name").asString());
+            boolean search = names.contains("Skill") && requests.isEmpty();
+            if (names.contains("Skill")) requests.add(names);
+            String delta = search ? """
+                    {"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"ToolSearch","arguments":"{\\"query\\":\\"demo\\"}"}}]}
+                    """.strip() : "{\"role\":\"assistant\",\"content\":\"ok\"}";
+            byte[] response = ("""
+                    data: {"id":"x","choices":[{"index":0,"delta":%s,"finish_reason":null}],"created":1,"model":"glm-5.4","object":"chat.completion.chunk"}
+
+                    data: {"id":"x","choices":[{"index":0,"delta":{},"finish_reason":"%s"}],"created":1,"model":"glm-5.4","object":"chat.completion.chunk"}
+
+                    data: [DONE]
+
+                    """).formatted(delta, search ? "tool_calls" : "stop").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        var file = Files.writeString(root.resolve("mcp.json"), """
+                {"mcpServers":{"demo":{"command":"echo","enabled":false,"exposure":"deferred"},
+                "secret":{"command":"echo","enabled":false,"exposure":"hidden"}}}
+                """);
+        var listener = new SkillToggleWirePropagationTest.RecordingListener();
+        var mcp = McpRegistry.initForTest(root, listener, McpConfigLoader.loadAll(null, file));
+        mcp.addConnectedForTest("demo", List.of(tool(NAME)));
+        mcp.addConnectedForTest("secret", List.of(tool("mcp__secret__demo")));
+        String home = System.setProperty("user.home", root.toString());
+        server.start();
+        try {
+            var providers = new ProviderRegistry(List.of(new ZhipuProvider("offline", "http://127.0.0.1:" + server.getAddress().getPort())));
+            var cfg = new StreamRetryConfig(StreamRetryConfig.StreamRetryMode.ALL);
+            var rt = AgentTools.build(providers, root, listener, mcp, mcp.permissionEngine(), cfg);
+            var agent = new CodingAgent(providers, rt.clients(), listener, "wire", new AtomicLong(),
+                    rt.sessionService(), rt.manualStrategy(), rt.tokenCountEstimator(), rt.skills(), rt.skillTool(),
+                    rt.sessionRepository(), rt.reloadableSkill(), rt.subagentRunner(), rt.fileExternalizer(),
+                    mcp, rt.permissionEngine(), rt.visionModels(), rt.backgroundRegistry(), rt.backgroundResults(),
+                    rt.interjections(), null, rt.systemPromptTokens(), cfg);
+            AgentTools.wireL1(rt, agent);
+            for (int i = 0; i < 2; i++) {
+                agent.submit("demo");
+                for (int j = 0; j < 2000 && listener.errors.isEmpty() && listener.completed.isEmpty(); j++) Thread.sleep(10);
+                if (!listener.errors.isEmpty()) throw new AssertionError(listener.errors.get(0)[1]);
+                assertFalse(listener.completed.isEmpty());
+                listener.completed.clear();
+            }
+            assertEquals(3, requests.size());
+            for (int i = 0; i < 3; i++) {
+                var names = requests.get(i);
+                assertEquals(1, Collections.frequency(names, "ToolSearch"));
+                assertEquals(i == 1 ? 1 : 0, Collections.frequency(names, NAME));
+                assertFalse(names.contains("mcp__secret__demo"));
+                assertEquals(names.size(), new HashSet<>(names).size(), names.toString());
+            }
+            var named = new SubagentSpec("x", "x", "x", List.of(NAME, "mcp__secret__demo"), List.of(), null, List.of());
+            assertEquals(List.of(NAME), rt.subagentRunner().effectiveTools(named).stream().map(t -> t.getToolDefinition().name()).toList());
+            var deny = new SubagentSpec("x", "x", "x", List.of(), List.of(NAME), null, List.of());
+            assertTrue(rt.subagentRunner().effectiveTools(deny).stream().noneMatch(t -> t.getToolDefinition().name().equals("ToolSearch")));
+        } finally {
+            server.stop(0);
+            mcp.close();
+            if (home == null) System.clearProperty("user.home"); else System.setProperty("user.home", home);
+        }
+    }
+}

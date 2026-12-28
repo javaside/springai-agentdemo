@@ -447,6 +447,7 @@ public final class AgentTools {
                                       StreamRetryConfig retryConfig, GoalManager goalManager,
                                       HookRegistry hooks) {
         java.util.Objects.requireNonNull(permissionEngine, "permissionEngine 不可为 null：漏传等于全线无权限层");
+        if (mcpRegistry != null) mcpRegistry.bindSearchHooks(hooks);
         // 不设 allowedDirectory：沙箱是库的 opt-in 特性，空列表即放行任何路径
         // （见 FileSystemTools.validateAllowedAccess：allowedDirectories.isEmpty() → 直接返回放行）。
         // 全线工具（Shell/Grep/Glob）本就不受 root 强制限制，单给 FS 设边界并无实际安全意义，
@@ -844,7 +845,8 @@ public final class AgentTools {
             ToolCallingAdvisor.Builder<?> toolAdvisorBuilder = ToolCallingAdvisor.builder()
                     .toolCallingManager(TurnToolLimitWiring.create());
             ChatClient c = ChatClient.builder(
-                    InterjectingChatModel.wrap(visionModel, interjections),
+                    new io.github.javaside.springai.codetui.agent.mcp.DiscoveryChatModel(
+                            InterjectingChatModel.wrap(visionModel, interjections)),
                     ObservationRegistry.NOOP, null, null, toolAdvisorBuilder)
                     .defaultSystem(s -> s.text(SYSTEM_TEMPLATE)
                             .param(AgentEnvironment.ENVIRONMENT_INFO_KEY, environmentInfo)
