@@ -25,7 +25,7 @@ import java.util.*;
 import java.util.function.UnaryOperator;
 
 /** 仅在本次授权快照存在延迟工具时挂载；由官方 Advisor 管理索引指纹、发现和执行循环。 */
-public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
+public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor implements AutoCloseable {
     public static final String SCOPE = McpDiscoveryAdvisor.class.getName() + ".scope";
     private static final String SNAPSHOT = McpDiscoveryAdvisor.class.getName() + ".snapshot";
     private static final int LIMIT = 5;
@@ -41,7 +41,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     Deferred deferred(List<ToolCallback> tools, UnaryOperator<ToolCallback> gate) {
         return deferred(tools, Map.of(), gate);
     }
-    Deferred deferred(List<ToolCallback> tools, Map<String, String> owners, UnaryOperator<ToolCallback> gate) {
+    public Deferred deferred(List<ToolCallback> tools, Map<String, String> owners, UnaryOperator<ToolCallback> gate) {
         return new Deferred(tools, owners, gate, searchDefinition);
     }
     public static boolean required(List<ToolCallback> tools) { return tools.stream().anyMatch(Deferred.class::isInstance); }
@@ -52,8 +52,8 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
 
     private McpDiscoveryAdvisor(ToolExecutionEligibilityChecker checker, Names index) {
         super(TurnToolLimitWiring.create(), ToolCallingAdvisor.DEFAULT_ORDER, checker, index,
-                "\nUse toolSearchTool to discover optional MCP tools by service, name or capability. "
-                + "Call a discovered tool by its full name in the next request.", true, LIMIT, true,
+                "\nUse toolSearchTool to discover optional tools by service, name or capability. "
+                + "Call a discovered tool by its full name in the next request.", true, index.maxResults, true,
                 SCOPE, new LruEvictionStrategy(32));
         this.index = index;
         this.searchDefinition = MethodToolCallbackProvider.builder().toolObjects(new ToolSearchTool(index, LIMIT))
@@ -61,9 +61,13 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     }
 
     private static final class Builder extends ToolCallingAdvisor.Builder<Builder> {
-        private final SemanticSearch settings;
-        Builder(SemanticSearch settings) { this.settings = settings; }
-        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), new Names(settings)); }
+        private final Names names;
+        Builder(SemanticSearch settings) { this(settings, LIMIT); }
+        Builder(SemanticSearch settings, int limit) { names = new Names(settings, limit); }
+        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), names); }
+    }
+    public static McpDiscoveryAdvisor create(Map<String,String> env, int limit) {
+        return new Builder(SemanticSearch.from(env), limit).build();
     }
     public static McpDiscoveryAdvisor create() { return create(Map.of()); }
     static McpDiscoveryAdvisor create(Map<String,String> env) { return new Builder(SemanticSearch.from(env)).build(); }
@@ -168,7 +172,9 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             int split = name.lastIndexOf("__");
             return name.startsWith("mcp__") && split > 5 ? name.substring(5, split) : "";
         }
-        Names(SemanticSearch settings) { this.settings = settings; }
+        private final int maxResults;
+        Names(SemanticSearch settings) { this(settings, LIMIT); }
+        Names(SemanticSearch settings, int maxResults) { this.settings = settings; this.maxResults = maxResults; }
         // 小集合内所有工具命中同一个词时得分可能只有 0.166，低于默认阈值 0.25。
         private final LuceneToolIndex delegate = new LuceneToolIndex(0.0f);
         private static ToolReference document(ToolReference ref) {
@@ -200,7 +206,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             String query = Objects.toString(request.query(), "").strip();
             if (!query.startsWith("mcp__")) query = query.replace('_', ' ');
             if (query.isBlank()) return new ToolSearchResponse(List.of(), 0, null);
-            int limit = request.maxResults() == null ? LIMIT : Math.max(1, Math.min(LIMIT, request.maxResults()));
+            int limit = request.maxResults() == null ? maxResults : Math.max(1, Math.min(maxResults, request.maxResults()));
             var current = originals.get(request.sessionId());
             if (current == null) return new ToolSearchResponse(List.of(), 0, null);
             var catalog = current.refs();

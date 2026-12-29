@@ -510,6 +510,7 @@ public final class CodingAgent implements SubmitHandler {
         this.reloadableSkill = reloadableSkill;
         this.sessionRepository = sessionRepository;
         this.subagentRunner = subagentRunner;
+        if (subagentRunner != null) builtinTools = subagentRunner.mainTools();
         this.subagentReloader = subagentReloader;
         this.fileExternalizer = fileExternalizer;
         this.mcpRegistry = mcpRegistry;
@@ -664,14 +665,19 @@ public final class CodingAgent implements SubmitHandler {
                 spec = spec.user(outboundUser);
             }
             // 只在本轮有已授权的延迟工具时替代默认工具循环。
-            if (mcpRegistry != null) {
-                var mcpTools = mcpRegistry.toolsForDispatch(name -> true, false);
+            var dispatch = subagentRunner == null ? null : subagentRunner.dispatch();
+            io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor owned = null;
+            if (dispatch != null || mcpRegistry != null) {
+                var mcpTools = dispatch != null ? dispatch.callbacks(dispatch.resolve(builtinTools, n -> true, false))
+                        : mcpRegistry.toolsForDispatch(name -> true, false);
                 if (!mcpTools.isEmpty()) spec = spec.tools(mcpTools.toArray());
                 if (io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.required(mcpTools)) {
-                    spec = spec.advisors(mcpRegistry.discovery()).advisors(a -> a.param(
+                    if (dispatch != null) owned = dispatch.advisor();
+                    spec = spec.advisors(owned != null ? owned : mcpRegistry.discovery()).advisors(a -> a.param(
                             io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.SCOPE, sidSnapshot));
                 }
             }
+            var disposable = owned;
             return spec
                     .options(perRequestOptions.mutate())   // 每次请求按当前所选模型覆盖（mutate 回 native builder，保留 maxTokens 等）
                     // 同步覆盖系统提示里的 {AGENT_MODEL} grounding，使模型自报身份与实际所选一致（其余 param 沿用默认，merge 语义）；
@@ -689,7 +695,7 @@ public final class CodingAgent implements SubmitHandler {
                             MediaExternalizingCallback.CAPABILITIES_KEY, capabilities))   // 冻结「发起本回合的模型」能力
                     // 会话记忆键：SessionMemoryAdvisor 按此解析/自动创建会话（值即 chat_memory_conversation_id）
                     .advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, sidSnapshot))
-                    .stream().chatClientResponse();
+                    .stream().chatClientResponse().doFinally(signal -> { if (disposable != null) disposable.close(); });
         })
                 // 阻塞准备段与 advisor 链不跑在 parallel 调度器；位置必须在 defer 与 retryWhen 之间（覆盖重订阅）。
                 .subscribeOn(Schedulers.boundedElastic())

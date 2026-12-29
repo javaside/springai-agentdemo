@@ -115,7 +115,7 @@ class PermissionWiringTest {
         ChatClient.ChatClientRequestSpec spec = rt.client().prompt();
         assertInstanceOf(DefaultChatClient.DefaultChatClientRequestSpec.class, spec,
                 "取不到装配期工具列表：ChatClient 实现已不是 DefaultChatClient");
-        return ((DefaultChatClient.DefaultChatClientRequestSpec) spec).getToolCallbacks();
+        return RuntimeToolSet.catalog(rt);
     }
 
     private static ToolCallback byName(List<ToolCallback> tools, String name) {

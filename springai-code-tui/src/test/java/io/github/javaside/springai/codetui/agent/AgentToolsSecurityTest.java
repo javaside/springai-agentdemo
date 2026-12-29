@@ -310,14 +310,10 @@ class AgentToolsSecurityTest {
      * 全程离线：假 key 的 DeepSeek provider + {@code AgentTools.testEngine}（空配置、DEFAULT、禁 BYPASS）。
      */
     private static ToolCallback assembledTool(Path root, AgentListener listener, String name) {
-        ChatClient client = AgentTools.build(
+        var runtime = AgentTools.build(
                 new ProviderRegistry(List.of(new DeepSeekProvider("fake-key"))),
-                root, listener, null, AgentTools.testEngine(root)).client();
-        ChatClient.ChatClientRequestSpec spec = client.prompt();
-        assertInstanceOf(DefaultChatClient.DefaultChatClientRequestSpec.class, spec,
-                "取不到装配期工具列表：ChatClient 实现已不是 DefaultChatClient");
-        List<ToolCallback> tools =
-                ((DefaultChatClient.DefaultChatClientRequestSpec) spec).getToolCallbacks();
+                root, listener, null, AgentTools.testEngine(root));
+        List<ToolCallback> tools = RuntimeToolSet.catalog(runtime);
         for (ToolCallback t : tools) {
             if (name.equals(t.getToolDefinition().name())) {
                 return t;

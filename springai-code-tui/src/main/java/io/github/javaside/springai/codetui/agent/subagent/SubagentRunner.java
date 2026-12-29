@@ -86,6 +86,14 @@ public final class SubagentRunner implements UiChangeSource {
     private final int maxConcurrency;
     /** 可空：MCP 工具的每次委派实时来源（enable/disable 即时反映到下一次委派的工具集）。 */
     private final McpRegistry mcpRegistry;
+    private io.github.javaside.springai.codetui.agent.discovery.ToolDispatch dispatch;
+    private List<ToolCallback> mainTools = List.of();
+    public void bindDispatch(io.github.javaside.springai.codetui.agent.discovery.ToolDispatch dispatch, List<ToolCallback> mainTools) {
+        this.dispatch = dispatch;
+        this.mainTools = List.copyOf(mainTools);
+    }
+    public io.github.javaside.springai.codetui.agent.discovery.ToolDispatch dispatch() { return dispatch; }
+    public List<ToolCallback> mainTools() { return mainTools; }
     /**
      * 当前权限模式的<b>实时</b>来源（同 mcpRegistry 的性质：读的是运行期状态，不是装配期快照）。
      *
@@ -361,7 +369,8 @@ public final class SubagentRunner implements UiChangeSource {
         // 不会重复解码与重复扣额度；400 拒图降级落在 Vision 的 catch 分支里。
         ChatModel model = vision == null ? base : vision.decorate(base, selection, dispatchBudget);
         var callbacks = effectiveTools(spec);
-        var discovery = McpDiscoveryAdvisor.required(callbacks) ? mcpRegistry.discovery().newDispatch() : null;
+        var discovery = !McpDiscoveryAdvisor.required(callbacks) ? null :
+                dispatch != null ? dispatch.advisor() : mcpRegistry.discovery().newDispatch();
         ChatClient client = ChatClient.builder(
                         model,
                         ObservationRegistry.NOOP, null, null,
@@ -754,6 +763,8 @@ public final class SubagentRunner implements UiChangeSource {
      * <p><b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。
      */
     public List<ToolCallback> effectiveTools(SubagentSpec spec) {
+        if (dispatch != null) return dispatch.callbacks(dispatch.resolve(tools,
+                name -> allowed(spec, name), !spec.allowTools().isEmpty()));
         List<ToolCallback> all = new ArrayList<>(tools);
         if (mcpRegistry != null) {
             // 必须在构建搜索候选之前过滤；只在外层过滤会让 deny 工具经搜索重新进入模型。

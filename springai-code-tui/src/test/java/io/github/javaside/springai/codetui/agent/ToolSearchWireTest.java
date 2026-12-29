@@ -28,7 +28,12 @@ class ToolSearchWireTest {
         };
     }
 
-    @Test void actualToolsAndDispatchBoundaries(@TempDir Path root) throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void actualToolsAndDispatchBoundaries(boolean builtin, @TempDir Path root) throws Exception {
+        String target = builtin ? "Grep" : NAME;
+        if (builtin) Files.writeString(Files.createDirectories(root.resolve(".codetui")).resolve("tools.json"),
+                "{\"tools\":{\"Grep\":\"deferred\"}}");
         String entry = "toolSearchTool";
         var mapper = new ObjectMapper();
         List<List<String>> requests = new CopyOnWriteArrayList<>();
@@ -43,7 +48,7 @@ class ToolSearchWireTest {
             if (names.contains("Skill") || requests.size() >= 3) requests.add(names);
             String delta = search ? """
                     {"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"%s","arguments":"{\\"query\\":\\"demo\\"}"}}]}
-                    """.formatted(entry).strip() : "{\"role\":\"assistant\",\"content\":\"ok\"}";
+                    """.formatted(entry).replace("demo", builtin ? "Grep" : "demo").strip() : "{\"role\":\"assistant\",\"content\":\"ok\"}";
             byte[] response = ("""
                     data: {"id":"x","choices":[{"index":0,"delta":%s,"finish_reason":null}],"created":1,"model":"glm-5.4","object":"chat.completion.chunk"}
 
@@ -63,7 +68,7 @@ class ToolSearchWireTest {
                 """);
         var listener = new SkillToggleWirePropagationTest.RecordingListener();
         var mcp = McpRegistry.initForTest(root, listener, McpConfigLoader.loadAll(null, file));
-        mcp.addConnectedForTest("demo", List.of(tool(NAME)));
+        if (!builtin) mcp.addConnectedForTest("demo", List.of(tool(NAME)));
         mcp.addConnectedForTest("secret", List.of(tool("mcp__secret__demo")));
         String home = System.setProperty("user.home", root.toString());
         server.start();
@@ -101,6 +106,16 @@ class ToolSearchWireTest {
             assertFalse(instructions.contains("回合永远无法完成"));
             assertTrue(instructions.contains("分批") && instructions.contains("两百行"));
             assertTrue(instructions.contains("conversation_search") && instructions.contains("权限引擎"));
+            if (builtin) {
+                var child = new SubagentSpec("x", "x", "x", List.of(), List.of(), null, List.of());
+                assertEquals("ok", rt.subagentRunner().run(child, "find", "grep", 1L));
+                assertEquals(5, requests.size());
+                for (int i = 0; i < requests.size(); i++) {
+                    assertEquals(1, Collections.frequency(requests.get(i), entry));
+                    assertEquals(i == 1 || i == 4 ? 1 : 0, Collections.frequency(requests.get(i), target));
+                }
+                return;
+            }
             assertTrue(agent.toolCosts().get(2).deferred());
             assertEquals(List.of("内置", entry, "MCP demo"),
                     agent.toolCosts().stream().map(c -> c.source()).toList());

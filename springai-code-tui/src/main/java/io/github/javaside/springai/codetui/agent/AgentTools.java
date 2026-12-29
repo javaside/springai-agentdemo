@@ -715,6 +715,9 @@ public final class AgentTools {
         toolsWithTask[toolsWithTask.length - 3] = decoratedTaskOutputTool;
         toolsWithTask[toolsWithTask.length - 2] = decoratedListTasksTool;
         toolsWithTask[toolsWithTask.length - 1] = decoratedRecallTool;
+        subagentRunner.bindDispatch(new io.github.javaside.springai.codetui.agent.discovery.ToolDispatch(
+                root, mcpRegistry, permissionEngine, listener, hooks),
+                Arrays.stream(toolsWithTask).map(ToolCallback.class::cast).toList());
 
         // token 估算器（JTokkit，spring-ai-commons 提供）：trigger 与摘要策略都需显式提供，无默认值。
         TokenCountEstimator tokenCountEstimator = new JTokkitTokenCountEstimator();
@@ -852,7 +855,7 @@ public final class AgentTools {
                             // 装配期给空串占位；真实值由 CodingAgent.submit 每回合覆盖（merge 语义）。
                             // 不补默认值则模板渲染时缺 param 会抛。
                             .param(PERMISSION_MODE_KEY, ""))
-                    .defaultTools(toolsWithTask)
+                    // 按回合派发，不能让默认回调绕过加载和能力选择。
                     // memoryAdvisor（会话记忆）+ 空流守卫（order +1001，紧邻 memoryAdvisor 内侧）：修复切 gpt 时
                     // SessionMemoryAdvisor.after() 因模型空流拿不到 session id 而抛 No session ID（见 SessionIdStreamGuardAdvisor）。
                     // 排列顺序不决定执行序（由 getOrder 决定）；守卫在 DeepSeek 上流非空即永不触发、零回归。
