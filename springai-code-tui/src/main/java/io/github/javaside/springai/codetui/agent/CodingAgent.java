@@ -161,6 +161,10 @@ public final class CodingAgent implements SubmitHandler {
     private final long systemPromptTokens;
     private volatile List<ToolCallback> builtinTools = List.of();
 
+    @Override public String searchStatus() {
+        return mcpRegistry == null ? "" : mcpRegistry.discovery().status();
+    }
+
     @Override
     public List<ToolCost> toolCosts() {
         var rows = new java.util.ArrayList<ToolCost>();

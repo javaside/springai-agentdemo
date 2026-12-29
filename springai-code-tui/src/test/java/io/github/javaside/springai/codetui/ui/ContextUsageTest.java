@@ -19,6 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 缓存刷新容错。全程无 tamboui 类型（本类是零 UI 依赖的接缝）。
  */
 class ContextUsageTest {
+    @Test void searchStatusReportsFallbackWithoutAConversation() {
+        var sink = new RecordingSink();
+        var usage = new ContextUsage(ContextStats::empty, sink, List::of, () -> "hybrid → 降级 lucene：HTTP 503");
+        usage.report();
+        assertTrue(sink.lines.contains("  工具检索：hybrid → 降级 lucene：HTTP 503"));
+    }
     @Test
     void definitionsOnlyOnExplicitReportEvenBeforeFirstMessage() {
         var calls = new AtomicInteger();

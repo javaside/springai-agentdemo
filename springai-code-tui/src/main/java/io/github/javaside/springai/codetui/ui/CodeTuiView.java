@@ -493,7 +493,7 @@ public final class CodeTuiView extends InlineApp {
                 inner.println(line);
             }
         };
-        this.ctxUsage = new ContextUsage(onSubmit::contextStats, state::pushInfo, onSubmit::toolCosts);
+        this.ctxUsage = new ContextUsage(onSubmit::contextStats, state::pushInfo, onSubmit::toolCosts, onSubmit::searchStatus);
         // ── 事件驱动接线（设计 §6/§13.1）───────────────────────────────────
         // scheduler：coordinator 的按需一次性任务（continuation/preview/resize/animation）与
         // context-usage 防抖共用一个单线程 daemon 池。生产在 run() 后复用 runner().scheduler()
@@ -3869,6 +3869,8 @@ public final class CodeTuiView extends InlineApp {
         if (list.isEmpty()) return new Element[0];               // scope 每次 render eager 求值：首行判空
         int sel = clampIndex(pickIndex, list.size());
         List<Element> els = new ArrayList<>();
+        String search = onSubmit.searchStatus();
+        if (!search.isBlank()) els.add(text("  工具检索：" + search).style(PICK_TITLE));
         els.add(text((mcpReloading ? "  ⟳ 正在重载 mcp.json…" : "")
                 + "  MCP 服务器（↑↓ 选择 · Enter 启用/禁用 · r 重载配置 · Tab 查看工具 · Esc 关闭）").style(PICK_TITLE));
         for (int i = 0; i < list.size(); i++) {

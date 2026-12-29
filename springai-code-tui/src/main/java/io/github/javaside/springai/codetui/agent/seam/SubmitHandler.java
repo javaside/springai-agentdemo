@@ -104,6 +104,9 @@ public interface SubmitHandler {
     /** 当前会话上下文用量快照（/context）。默认空快照，便于回显桩/测试桩省略。 */
     default ContextStats contextStats() { return ContextStats.empty(); }
 
+    /** 仅取已发布的检索状态，面板渲染不得发起请求。 */
+    default String searchStatus() { return ""; }
+
     /** 只在显式 /context 时读取，避免状态栏刷新触发全量定义估算。 */
     default List<io.github.javaside.springai.codetui.agent.session.ToolCost> toolCosts() { return List.of(); }
 

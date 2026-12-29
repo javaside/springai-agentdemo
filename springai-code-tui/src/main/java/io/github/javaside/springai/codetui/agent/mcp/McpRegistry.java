@@ -172,7 +172,7 @@ public final class McpRegistry implements UiChangeSource {
         return uiVersion.get();
     }
 
-    private final McpDiscoveryAdvisor discovery = McpDiscoveryAdvisor.create();
+    private final McpDiscoveryAdvisor discovery;
 
     public McpDiscoveryAdvisor discovery() { return discovery; }
 
@@ -181,6 +181,11 @@ public final class McpRegistry implements UiChangeSource {
     }
 
     private McpRegistry(Path root, AgentListener listener, PermissionEngine permissionEngine) {
+        this(root, listener, permissionEngine, Map.of());
+    }
+
+    private McpRegistry(Path root, AgentListener listener, PermissionEngine permissionEngine, Map<String,String> env) {
+        this.discovery = McpDiscoveryAdvisor.create(env);
         this.root = root;
         this.listener = listener;
         this.mediaStore = new MediaArtifactStore(root.resolve(".codetui").resolve("artifacts"), root);
@@ -197,12 +202,15 @@ public final class McpRegistry implements UiChangeSource {
      *                         MCP 工具在这里就要被装饰，等不到 build。
      */
     public static McpRegistry init(Path root, AgentListener listener, PermissionEngine permissionEngine) {
-        return init(root, listener, McpConfigLoader.loadAll(root), permissionEngine);
+        return start(new McpRegistry(root, listener, permissionEngine, System.getenv()), McpConfigLoader.loadAll(root));
     }
 
     static McpRegistry init(Path root, AgentListener listener, List<McpConfigLoader.LoadedServer> loaded,
                             PermissionEngine permissionEngine) {
-        McpRegistry reg = new McpRegistry(root, listener, permissionEngine);
+        return start(new McpRegistry(root, listener, permissionEngine), loaded);
+    }
+
+    private static McpRegistry start(McpRegistry reg, List<McpConfigLoader.LoadedServer> loaded) {
         for (McpConfigLoader.LoadedServer l : loaded) {
             reg.entries.put(l.config().name(), new Entry(l));
         }

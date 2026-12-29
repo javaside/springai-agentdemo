@@ -57,9 +57,14 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     }
 
     private static final class Builder extends ToolCallingAdvisor.Builder<Builder> {
-        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), new Names()); }
+        private final SemanticSearch settings;
+        Builder(SemanticSearch settings) { this.settings = settings; }
+        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), new Names(settings)); }
     }
-    public static McpDiscoveryAdvisor create() { return new Builder().build(); }
+    public static McpDiscoveryAdvisor create() { return create(Map.of()); }
+    static McpDiscoveryAdvisor create(Map<String,String> env) { return new Builder(SemanticSearch.from(env)).build(); }
+    public McpDiscoveryAdvisor newDispatch() { return new Builder(index.settings).build(); }
+    public String status() { return index.settings.status(); }
     ToolDefinition definition() { return searchDefinition; }
     public void close() {
         try { index.delegate.close(); }
@@ -131,6 +136,10 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
 
     /** 完整名始终是身份；补充分词文本，避免短名相同的服务互相覆盖。 */
     static final class Names implements ToolIndex {
+        Names() { this(SemanticSearch.from(Map.of())); }
+        private final SemanticSearch settings;
+        private record Catalog(List<ToolReference> refs, SemanticSearch.Scope vectors) { }
+        Names(SemanticSearch settings) { this.settings = settings; }
         // 小集合内所有工具命中同一个词时得分可能只有 0.166，低于默认阈值 0.25。
         private final LuceneToolIndex delegate = new LuceneToolIndex(0.0f);
         private static ToolReference document(ToolReference ref) {
@@ -142,23 +151,30 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             return new ToolReference(text.replace('_', ' ') + " " + name, ref.relevanceScore(), ref.summary());
         }
         // 词频评分不能保证精确名称排第一；按作用域保留原始身份，也避免把索引文本发给模型。
-        private final Map<String, List<ToolReference>> originals = new java.util.concurrent.ConcurrentHashMap<>();
-        public void indexTool(String scope, ToolReference ref) { indexTools(scope, List.of(ref)); }
-        @Override public void indexTools(String scope, List<ToolReference> refs) {
+        private final Map<String, Catalog> originals = new java.util.concurrent.ConcurrentHashMap<>();
+        public synchronized void indexTool(String scope, ToolReference ref) {
+            var all = new ArrayList<ToolReference>();
+            var current = originals.get(scope);
+            if (current != null) all.addAll(current.refs());
+            all.removeIf(t -> t.toolName().equals(ref.toolName()));
+            all.add(ref);
+            indexTools(scope, all);
+        }
+        @Override public synchronized void indexTools(String scope, List<ToolReference> refs) {
+            // 批量输入是本次允许的全集，不能追加上一次已撤销的工具。
+            clearIndex(scope);
+            if (refs.isEmpty()) return;
             delegate.indexTools(scope, refs.stream().map(Names::document).toList());
-            originals.merge(scope, List.copyOf(refs), (old, added) -> {
-                var joined = new ArrayList<>(old);
-                joined.addAll(added);
-                return List.copyOf(joined);
-            });
+            originals.put(scope, new Catalog(List.copyOf(refs), settings.enabled() ? settings.new Scope() : null));
         }
         public ToolSearchResponse search(ToolSearchRequest request) {
             String query = Objects.toString(request.query(), "").strip();
             if (!query.startsWith("mcp__")) query = query.replace('_', ' ');
             if (query.isBlank()) return new ToolSearchResponse(List.of(), 0, null);
             int limit = request.maxResults() == null ? LIMIT : Math.max(1, Math.min(LIMIT, request.maxResults()));
-            var catalog = originals.getOrDefault(request.sessionId(), List.of());
-            if (catalog.isEmpty()) return new ToolSearchResponse(List.of(), 0, null);
+            var current = originals.get(request.sessionId());
+            if (current == null) return new ToolSearchResponse(List.of(), 0, null);
+            var catalog = current.refs();
             Map<String, ToolReference> ranked = new LinkedHashMap<>();
             // 完整服务名是范围限定，不应靠其他工具说明里的同义片段填满五项。
             String prefix = "mcp__" + query.replace('-', '_').replace(' ', '_') + "__";
@@ -175,16 +191,23 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             if (serviceOnly) ranked.clear(); // 服务名与操作短名冲突时优先限定服务，仍可用完整注册名直达。
             var hits = delegate.search(new ToolSearchRequest(request.sessionId(), query,
                     serviceOnly ? catalog.size() : limit, request.categoryFilter()));
+            List<ToolReference> candidates = new ArrayList<>();
             for (var ref : hits.toolReferences()) {
                 String key = ref.toolName();
                 String name = key.substring(key.lastIndexOf(' ') + 1);
                 if (serviceOnly && !name.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
-                ranked.putIfAbsent(name, new ToolReference(name, ref.relevanceScore(), ref.summary()));
+                candidates.add(new ToolReference(name, ref.relevanceScore(), ref.summary()));
             }
+            var scope = current.vectors();
+            if (scope != null && !serviceOnly && ranked.isEmpty()) {
+                candidates = scope.rank(new ToolSearchRequest(request.sessionId(), query, LIMIT, null), catalog, candidates);
+            }
+            for (var ref : candidates) ranked.putIfAbsent(ref.toolName(), ref);
             if (serviceOnly) service.forEach(ref -> ranked.putIfAbsent(ref.toolName(), ref));
+            if (originals.get(request.sessionId()) != current) return new ToolSearchResponse(List.of(), 0, null);
             return new ToolSearchResponse(ranked.values().stream().limit(limit).toList(), ranked.size(), hits.searchMetadata());
         }
-        public void clearIndex(String scope) {
+        public synchronized void clearIndex(String scope) {
             originals.remove(scope);
             delegate.clearIndex(scope);
         }

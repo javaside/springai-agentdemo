@@ -37,6 +37,14 @@ public final class ContextUsage {
 
     ContextUsage(Supplier<ContextStats> source, Consumer<String> sink,
                  Supplier<List<ToolCost>> costs) {
+        this(source, sink, costs, () -> "");
+    }
+
+    private final Supplier<String> searchStatus;
+
+    ContextUsage(Supplier<ContextStats> source, Consumer<String> sink, Supplier<List<ToolCost>> costs,
+                 Supplier<String> searchStatus) {
+        this.searchStatus = searchStatus;
         this.costs = costs;
         this.source = source;
         this.sink = sink;
@@ -48,6 +56,8 @@ public final class ContextUsage {
      */
     void report() {
         reportSession();
+        String strategy = searchStatus.get();
+        if (!strategy.isBlank()) sink.accept("  工具检索：" + strategy);
         List<ToolCost> rows;
         try {
             rows = costs.get();

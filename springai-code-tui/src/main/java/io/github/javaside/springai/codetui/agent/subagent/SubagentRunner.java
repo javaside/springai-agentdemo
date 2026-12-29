@@ -361,7 +361,7 @@ public final class SubagentRunner implements UiChangeSource {
         // 不会重复解码与重复扣额度；400 拒图降级落在 Vision 的 catch 分支里。
         ChatModel model = vision == null ? base : vision.decorate(base, selection, dispatchBudget);
         var callbacks = effectiveTools(spec);
-        var discovery = McpDiscoveryAdvisor.required(callbacks) ? McpDiscoveryAdvisor.create() : null;
+        var discovery = McpDiscoveryAdvisor.required(callbacks) ? mcpRegistry.discovery().newDispatch() : null;
         ChatClient client = ChatClient.builder(
                         model,
                         ObservationRegistry.NOOP, null, null,

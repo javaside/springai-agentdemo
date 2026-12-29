@@ -9,6 +9,24 @@
 
 无需设置搜索策略或 Embedding。主回合和子任务统一使用官方工具发现与本地 Lucene 检索。至少有一个已连接、获准且需要按需发现的工具时，`/context` 与模型工具表中才会出现 `toolSearchTool`。本地权限规则和 Hooks 的名称仍为 `ToolSearch`。支持 `browser screenshot` 等多词查询和完整注册名定位。单独搜索完整服务名（如 `browser-use`、`browser_use` 或 `Browser Use`）只返回该服务的工具。如果服务名恰好也是其他工具的短名，服务名优先，可用完整注册名定位具体工具。
 
+### 可选语义与混合检索
+
+默认 `lucene`，不请求向量服务。只配置聊天模型或向量地址不会启用语义检索。要试用本地 Ollama，确保模型已安装、服务正在运行，启动前设置环境变量或写入 `config.env`，重启生效：
+
+```properties
+CODETUI_TOOL_SEARCH_STRATEGY=hybrid
+CODETUI_EMBEDDING_PROVIDER=ollama
+CODETUI_EMBEDDING_MODEL=Qwen3-Embedding:0.6b
+CODETUI_EMBEDDING_BASE_URL=http://127.0.0.1:11434
+CODETUI_EMBEDDING_TIMEOUT_SECONDS=15
+CODETUI_EMBEDDING_FALLBACK=lucene
+```
+
+- `vector` 使用 Spring AI `VectorToolIndex`、`SimpleVectorStore`；`hybrid` 用 RRF 合并向量和 Lucene 排名。精确名和完整服务查询优先本地处理。两者仍只输出获准工具，最多五个。搜索入口仍为 `toolSearchTool`。
+- `ollama` 自动追加 `/api/embed`。`openai-compatible` 必须指定 API 基址（含服务要求的版本路径，如 `/v1`），自动追加 `/embeddings`。需要鉴权时单独注入 `CODETUI_EMBEDDING_API_KEY`，不会借用聊天密钥。仅允许 HTTPS 或本机 HTTP，不跟随重定向。
+- **数据范围**：首次非精确语义查询会把该派发已授权的延迟工具注册名、描述以及搜索词发送至所选服务。搜索词本身可能包含用户内容。向量缓存在进程内，最多 1024 条，主子复用计算结果但各自建立授权索引；不持久化。无需外部数据库。
+- 向量请求预算 1–120 秒，默认 15 秒，包含首次分批建索引与查询；单次响应上限 4 MiB。服务失败时默认回退 Lucene；`strict` 则报告失败，不回退。失败后 30 秒内不再请求，下次语义查询重试。`/context` 和 `/mcp` 展示最近策略、缓存命中或降级原因，状态由主子任务共享。改回 `lucene` 并重启即可关闭向量请求。
+
 ### 按需发现工具
 
 每个 stdio 或 HTTP 服务可选 `exposure`。以下示例中，文件工具直接提供，浏览器工具按需发现：
