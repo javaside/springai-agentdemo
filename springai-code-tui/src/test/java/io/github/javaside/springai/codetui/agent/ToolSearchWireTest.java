@@ -66,6 +66,11 @@ class ToolSearchWireTest {
                 {"mcpServers":{"demo":{"command":"echo","enabled":false,"exposure":"deferred"},
                 "secret":{"command":"echo","enabled":false,"exposure":"hidden"}}}
                 """);
+        if (builtin) {
+            Files.writeString(Files.createDirectories(root.resolve(".codetui/presets")).resolve("teacher.md"),
+                    "---\nid: teacher\nname: 教学\nmemory: {enabled: false, recall: false}\n---\n教学标记{literal}");
+            new io.github.javaside.springai.codetui.agent.preset.PresetRegistry(root,root).select("teacher",true);
+        }
         var listener = new SkillToggleWirePropagationTest.RecordingListener();
         var mcp = McpRegistry.initForTest(root, listener, McpConfigLoader.loadAll(null, file));
         if (!builtin) mcp.addConnectedForTest("demo", List.of(tool(NAME)));
@@ -105,7 +110,10 @@ class ToolSearchWireTest {
             assertTrue(instructions.contains("未经用户明确要求，不向第三方发送反馈"));
             assertFalse(instructions.contains("回合永远无法完成"));
             assertTrue(instructions.contains("分批") && instructions.contains("两百行"));
-            assertTrue(instructions.contains("conversation_search") && instructions.contains("权限引擎"));
+            assertEquals(builtin, system.contains("教学标记{literal}"));
+            assertEquals(!builtin, requests.get(0).contains("MemoryView"));
+            assertEquals(!builtin, instructions.contains("conversation_search"));
+            assertTrue(instructions.contains("权限引擎"));
             if (builtin) {
                 assertTrue(agent.toolCosts().stream().anyMatch(c -> c.deferred() && c.source().equals("内置") && c.count() == 1));
                 var child = new SubagentSpec("x", "x", "x", List.of(), List.of(), null, List.of());
@@ -115,6 +123,11 @@ class ToolSearchWireTest {
                     assertEquals(1, Collections.frequency(requests.get(i), entry));
                     assertEquals(i == 1 || i == 4 ? 1 : 0, Collections.frequency(requests.get(i), target));
                 }
+                Files.writeString(root.resolve(".codetui/presets/narrow.md"), "---\nid: narrow\nname: 受限\ntools: {include: [Read, Task]}\n---\n");
+                agent.presets().reload();
+                agent.presets().select("narrow",false);
+                var disjoint = new SubagentSpec("x", "x", "x", List.of("Write"), List.of(), null, List.of());
+                assertTrue(rt.subagentRunner().effectiveTools(disjoint).isEmpty());
                 return;
             }
             assertTrue(agent.toolCosts().get(2).deferred());

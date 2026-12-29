@@ -171,10 +171,19 @@ public final class CodingAgent implements SubmitHandler {
         if (measuring.compareAndSet(turn, null)) previousTools = turn.snapshot(outcome);
     }
 
+    public io.github.javaside.springai.codetui.agent.preset.PresetRegistry presets() {
+        return subagentRunner == null ? null : subagentRunner.presets();
+    }
+    private io.github.javaside.springai.codetui.agent.preset.PresetTurn capturePreset() {
+        if (presets() == null) return null;
+        var preset = presets().current();
+        var plan = subagentRunner.dispatch().resolve(io.github.javaside.springai.codetui.agent.preset.PresetTurn.scopeSkills(preset, builtinTools), preset::allows, false, preset.preferences());
+        return new io.github.javaside.springai.codetui.agent.preset.PresetTurn(preset, plan);
+    }
     @Override public List<String> toolStatus() {
         if (subagentRunner == null || subagentRunner.dispatch() == null) return List.of("未装配工具目录");
         var dispatch = subagentRunner.dispatch();
-        return dispatch.describe(dispatch.resolve(builtinTools, n -> true, false));
+        return dispatch.describe(capturePreset().plan());
     }
 
     @Override public String searchStatus() {
@@ -187,7 +196,7 @@ public final class CodingAgent implements SubmitHandler {
         var rows = new java.util.ArrayList<ToolCost>();
         if (subagentRunner != null && subagentRunner.dispatch() != null) {
             var dispatch = subagentRunner.dispatch();
-            var plan = dispatch.resolve(builtinTools, n -> true, false);
+            var plan = capturePreset().plan();
             for (boolean deferred : List.of(false, true)) {
                 var groups = new java.util.LinkedHashMap<String,List<ToolCallback>>();
                 for (var entry : deferred ? plan.candidates() : plan.direct()) {
@@ -624,6 +633,15 @@ public final class CodingAgent implements SubmitHandler {
         externalizeSessionFiles();   // 路径②：回合间把过往文件全文换引用（搭 sanitize 那趟）
         listener.onTurnStarted(turnId);        // 同步：先锁定 acceptingTurnId，消除取消竞态
         listener.onUserMessage(turnId, text);  // UI 展示用户原文（注入只影响发给模型的文本）
+        final io.github.javaside.springai.codetui.agent.preset.PresetTurn presetTurn;
+        try {
+            presetTurn = capturePreset();
+            if (presetTurn != null && skillName != null && (!presetTurn.preset().skills().permits(skillName)
+                    || !presetTurn.preset().allows("Skill"))) throw new IllegalStateException("当前预设未启用该技能");
+        } catch (RuntimeException invalid) {
+            listener.onError(turnId, invalid);
+            return reactor.core.Disposables.disposed();
+        }
         String effectiveText = injectSkill(text, skillName, turnId);
         // 出站净化（层①补丁）：若历史尾部残留一条 user（gpt 回合 after() 抛 No session ID 致 assistant 未落盘，
         // 见 SessionMemoryAdvisor 与 SessionEvents.collapseConsecutiveSameRole），advisor.before 会在其后再追加本回合
@@ -696,7 +714,7 @@ public final class CodingAgent implements SubmitHandler {
             var dispatch = subagentRunner == null ? null : subagentRunner.dispatch();
             io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor owned = null;
             if (dispatch != null || mcpRegistry != null) {
-                var mcpTools = dispatch != null ? dispatch.callbacks(dispatch.resolve(builtinTools, n -> true, false))
+                var mcpTools = dispatch != null ? dispatch.callbacks(presetTurn.plan())
                         : mcpRegistry.toolsForDispatch(name -> true, false);
                 if (!mcpTools.isEmpty()) spec = spec.tools(mcpTools.toArray());
                 if (io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.required(mcpTools)) {
@@ -705,6 +723,9 @@ public final class CodingAgent implements SubmitHandler {
                             io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.SCOPE, sidSnapshot));
                 }
             }
+            if (presetTurn != null) spec = spec.system(s -> s.text(presetTurn.template(AgentTools.SYSTEM_TEMPLATE))
+                    .param("PRESET_ROLE", presetTurn.preset().instructions())
+                    .param("PRESET_DIRECTORY", System.getProperty("user.dir")));
             var disposable = owned;
             return spec
                     .options(perRequestOptions.mutate())   // 每次请求按当前所选模型覆盖（mutate 回 native builder，保留 maxTokens 等）
@@ -1086,7 +1107,14 @@ public final class CodingAgent implements SubmitHandler {
     }
 
     @Override
-    public List<SkillInfo> skills() { return reloadableSkill != null ? reloadableSkill.skills() : skills; }
+    public List<SkillInfo> skills() {
+        var all = reloadableSkill != null ? reloadableSkill.skills() : skills;
+        if (presets() == null) return all;
+        try {
+            var preset = presets().current();
+            return preset.allows("Skill") ? all.stream().filter(s -> preset.skills().permits(s.name())).toList() : List.of();
+        } catch (IllegalStateException | IllegalArgumentException invalid) { return List.of(); }
+    }
 
     /**
      * 启用 / 禁用一个技能（{@code /skills} 面板）：委托可重载源，改状态、重扫、落盘一次完成，模型下一次请求即生效。

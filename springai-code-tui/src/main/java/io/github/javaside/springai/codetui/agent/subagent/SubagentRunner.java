@@ -88,6 +88,9 @@ public final class SubagentRunner implements UiChangeSource {
     private final McpRegistry mcpRegistry;
     private io.github.javaside.springai.codetui.agent.discovery.ToolDispatch dispatch;
     private List<ToolCallback> mainTools = List.of();
+    private io.github.javaside.springai.codetui.agent.preset.PresetRegistry presets;
+    public void bindPresets(io.github.javaside.springai.codetui.agent.preset.PresetRegistry value) { presets = value; }
+    public io.github.javaside.springai.codetui.agent.preset.PresetRegistry presets() { return presets; }
     public void bindDispatch(io.github.javaside.springai.codetui.agent.discovery.ToolDispatch dispatch, List<ToolCallback> mainTools) {
         this.dispatch = dispatch;
         this.mainTools = List.copyOf(mainTools);
@@ -337,6 +340,12 @@ public final class SubagentRunner implements UiChangeSource {
      * 200+空 body（SDK 抛 *InvalidDataException、自带重试不覆盖），在 ChatModel 层按 LLM call 粒度重试。
      */
     private String execute(SubagentSpec spec, String prompt, Map<String, Object> toolContext) {
+        return execute(spec, prompt, toolContext, presets == null ? null : presets.current());
+    }
+
+    private String execute(SubagentSpec spec, String prompt, Map<String, Object> toolContext,
+                           io.github.javaside.springai.codetui.agent.preset.AgentPreset preset) {
+        if (preset != null && !preset.subagents().permits(spec.name())) return "当前预设未启用该子任务";
         ProviderRegistry.RequestSelection selection = resolveSelection(spec);
         // quota 桥（spec §3.4.4）：前台（turnId ≥ 0）转 listener 进 UI ⏳ 行；后台（turnId=-1，见
         // runBackgroundBody）的 -1 会穿透 ConversationState 空闲态过滤（acceptingTurnId==-1）打进空闲界面——
@@ -368,7 +377,7 @@ public final class SubagentRunner implements UiChangeSource {
         // 链序 Vision(Retrying(raw))：Vision 在最外层，故瞬态重试复用同一个已物化 Prompt、
         // 不会重复解码与重复扣额度；400 拒图降级落在 Vision 的 catch 分支里。
         ChatModel model = vision == null ? base : vision.decorate(base, selection, dispatchBudget);
-        var callbacks = effectiveTools(spec);
+        var callbacks = effectiveTools(spec, preset);
         var discovery = !McpDiscoveryAdvisor.required(callbacks) ? null :
                 dispatch != null ? dispatch.advisor() : mcpRegistry.discovery().newDispatch();
         ChatClient client = ChatClient.builder(
@@ -550,6 +559,8 @@ public final class SubagentRunner implements UiChangeSource {
             return "后台模式已关闭，不再受理新的后台任务，本次未启动。"
                     + "请改用 run_in_background=false 的前台 Task。";
         }
+        var preset = presets == null ? null : presets.current();
+        if (preset != null && !preset.subagents().permits(spec.name())) return "当前预设未启用该子任务";
         String taskId = backgroundRegistry.register(spec.name(), description);
         listener.onBackgroundTaskStarted(taskId, spec.name(), description, requestedModelLabel(spec));
         // 与前台 run() 同一条纪律：increment 是 try 前的最后一条语句、publishBackground 是 try 内的首语句。
@@ -561,7 +572,7 @@ public final class SubagentRunner implements UiChangeSource {
         boolean handedOff = false;
         try {
             publishBackground(changed());   // 只发 VIEW：后台计数不进 busy 闸门（见类注释）
-            pool.execute(() -> runBackgroundBody(spec, prompt, taskId));
+            pool.execute(() -> runBackgroundBody(spec, prompt, taskId, preset));
             handedOff = true;               // 已交给池线程：本方法不得再动这个计数
             log.info("后台子 agent 已提交：spec={} taskId={} description={}",
                     spec.name(), taskId, description);
@@ -596,7 +607,8 @@ public final class SubagentRunner implements UiChangeSource {
     }
 
     /** 后台任务体：跑完把结果写回注册表并发事件。<b>任何异常都不得逃出本方法</b>（池线程死掉没人知道）。 */
-    private void runBackgroundBody(SubagentSpec spec, String prompt, String taskId) {
+    private void runBackgroundBody(SubagentSpec spec, String prompt, String taskId,
+                                   io.github.javaside.springai.codetui.agent.preset.AgentPreset preset) {
         long startedAt = System.nanoTime();
         log.info("后台子 agent 开始执行：spec={} taskId={}", spec.name(), taskId);
         try {
@@ -604,7 +616,7 @@ public final class SubagentRunner implements UiChangeSource {
             String finalText = execute(spec, prompt,
                     Map.of(ToolEventCallback.TURN_ID_KEY, -1L,
                            ToolEventCallback.TASK_ID_KEY, taskId,
-                           ToolEventCallback.BACKGROUND_TASK_ID_KEY, taskId));
+                           ToolEventCallback.BACKGROUND_TASK_ID_KEY, taskId), preset);
             backgroundRegistry.complete(taskId, finalText, true);
             listener.onBackgroundTaskFinished(taskId, finalText, true);
             log.info("后台子 agent 执行完成：spec={} taskId={} elapsedMs={}",
@@ -763,8 +775,15 @@ public final class SubagentRunner implements UiChangeSource {
      * <p><b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。
      */
     public List<ToolCallback> effectiveTools(SubagentSpec spec) {
-        if (dispatch != null) return dispatch.callbacks(dispatch.resolve(tools,
-                name -> allowed(spec, name), !spec.allowTools().isEmpty()));
+        return effectiveTools(spec, presets == null ? null : presets.current());
+    }
+
+    private List<ToolCallback> effectiveTools(SubagentSpec spec, io.github.javaside.springai.codetui.agent.preset.AgentPreset preset) {
+        if (preset != null) {
+            if (!preset.subagents().permits(spec.name())) return List.of();
+            return dispatch.callbacks(dispatch.resolve(io.github.javaside.springai.codetui.agent.preset.PresetTurn.scopeSkills(preset, tools), name -> allowed(spec,name) && preset.allows(name),
+                    !spec.allowTools().isEmpty(), preset.preferences()));
+        }
         List<ToolCallback> all = new ArrayList<>(tools);
         if (mcpRegistry != null) {
             // 必须在构建搜索候选之前过滤；只在外层过滤会让 deny 工具经搜索重新进入模型。

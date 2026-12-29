@@ -320,7 +320,7 @@ public final class AgentTools {
      * （键名与下面 {@code .param(...)} 一致：ENVIRONMENT_INFO / GIT_STATUS / AGENT_MODEL）。
      * 不注入知识截止——DeepSeek 无精确公开值，编一个只会误导模型自述。诚实声明全线工具都无强制目录边界。
      */
-    private static final String SYSTEM_TEMPLATE = """
+    static final String SYSTEM_TEMPLATE = """
             你是一个运行在终端里的中文编码助手（coding agent），帮助用户在当前项目里读写代码、排查问题、完成开发任务。
 
             工作方式：
@@ -715,6 +715,8 @@ public final class AgentTools {
         toolsWithTask[toolsWithTask.length - 3] = decoratedTaskOutputTool;
         toolsWithTask[toolsWithTask.length - 2] = decoratedListTasksTool;
         toolsWithTask[toolsWithTask.length - 1] = decoratedRecallTool;
+        subagentRunner.bindPresets(new io.github.javaside.springai.codetui.agent.preset.PresetRegistry(
+                Path.of(System.getProperty("user.home")), root));
         subagentRunner.bindDispatch(new io.github.javaside.springai.codetui.agent.discovery.ToolDispatch(
                 root, mcpRegistry, permissionEngine, listener, hooks),
                 Arrays.stream(toolsWithTask).map(ToolCallback.class::cast).toList());
