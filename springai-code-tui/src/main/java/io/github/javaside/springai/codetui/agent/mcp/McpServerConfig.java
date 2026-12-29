@@ -42,7 +42,10 @@ public sealed interface McpServerConfig
         }
     }
 
-    enum Exposure { DIRECT, DEFERRED, HIDDEN }
+    enum Exposure { AUTO, DIRECT, DEFERRED, HIDDEN;
+        // 旧派发入口保持直接加载，只有统一策略解析器才解释未指定的偏好。
+        public boolean legacyDirect() { return this == DIRECT || this == AUTO; }
+    }
     Exposure exposure();
 
     /**

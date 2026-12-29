@@ -15,6 +15,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class McpConfigLoaderTest {
     @Test
+    void omittedExposureIsNotAnExplicitDirectOverride(@TempDir Path root) throws Exception {
+        var config = write(root, "u", """
+                {"mcpServers":{"local":{"command":"echo"},
+                 "remote":{"type":"http","url":"https://example.org/mcp"},
+                 "fixed":{"command":"echo","exposure":"direct"}}}
+                """);
+        var modes = McpConfigLoader.load(config, root.resolve("absent")).stream()
+                .collect(java.util.stream.Collectors.toMap(McpServerConfig::name, c -> c.exposure().name()));
+        assertEquals(Map.of("local", "AUTO", "remote", "AUTO", "fixed", "DIRECT"), modes);
+    }
+
+    @Test
     void projectExposureNeverFallsBackToUserDirect(@TempDir Path root) throws Exception {
         Path user = write(root, "u", """
                 {"mcpServers":{"a":{"command":"echo"}}}
