@@ -56,6 +56,23 @@ public final class ToolDispatch {
         var denied = engine.effectiveRules().stream().filter(r -> r.behavior() == PermissionBehavior.DENY && r.pattern() == null).toList();
         return plan(entries, new Scope(allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root))), named), settings, preferences);
     }
+    /** 排队时冻结可见上限；出队时只允许收窄，同名重连也不是同一个授权对象。 */
+    public Plan intersect(Plan queued, Plan latest) {
+        var allowed = new HashMap<String,Entry>();
+        queued.direct().forEach(e -> allowed.put(e.name(), e));
+        queued.candidates().forEach(e -> allowed.put(e.name(), e));
+        Predicate<Entry> retained = e -> {
+            var old = allowed.get(e.name());
+            return old != null && old.origin() == e.origin() && old.owner().equals(e.owner())
+                    && (e.origin() != Origin.MCP || old.callback() == e.callback());
+        };
+        var direct = latest.direct().stream().filter(retained).toList();
+        var candidates = latest.candidates().stream().filter(retained).toList();
+        var excluded = new ArrayList<>(latest.excluded());
+        latest.direct().stream().filter(retained.negate()).forEach(excluded::add);
+        latest.candidates().stream().filter(retained.negate()).forEach(excluded::add);
+        return new Plan(direct, candidates, excluded, latest.reasons());
+    }
     public String status() {
         return settings.enabled() ? discovery.status() + "，最多 " + settings.maxResults() + " 项" : "已关闭";
     }

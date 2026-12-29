@@ -368,10 +368,17 @@ public final class AgentTools {
             java.util.function.Predicate<String> has = n -> turn == null || turn.available(n);
             String web = webSearchGuide(has.test("BochaWebSearch"), has.test("ZhipuWebSearch"),
                     has.test("DeepSeekWebSearch"), has.test("BraveWebSearch"), has.test("WebFetch"));
+            if (turn != null && !permissions.isBlank() && !List.of("Read", "Grep", "Glob", "Bash", "ExitPlanMode").stream().allMatch(has)) {
+                permissions = "当前处于「计划模式」：只能读取和探索，不能修改文件或执行有副作用的命令。"
+                        + (has.test("ExitPlanMode") ? "使用可用工具调查后，通过 ExitPlanMode 提交计划。"
+                        : "当前无法调用计划提交工具，请直接回复计划并等待用户切换权限模式。");
+            }
+            String memoryGuide = List.of("MemoryCreate", "MemoryInsert", "MemoryStrReplace", "MemoryRename", "MemoryDelete")
+                    .stream().allMatch(has) ? memory : "需要查看持久记忆时，先用 MemoryView 读取 MEMORY.md。";
             var params = java.util.Map.<String,Object>of(
                     AgentEnvironment.ENVIRONMENT_INFO_KEY, turn != null && turn.preset().environment().equals("brief") ? directory : environment,
                     AgentEnvironment.GIT_STATUS_KEY, git, AgentEnvironment.AGENT_MODEL_KEY, model,
-                    AUTO_MEMORY_KEY, memory, PROJECT_INSTRUCTIONS_KEY, project, WEB_SEARCH_GUIDE_KEY, web,
+                    AUTO_MEMORY_KEY, memoryGuide, PROJECT_INSTRUCTIONS_KEY, project, WEB_SEARCH_GUIDE_KEY, web,
                     CO_AUTHOR_GUIDE_KEY, author, TODO_DISCIPLINE_KEY, TODO_DISCIPLINE, PERMISSION_MODE_KEY, permissions,
                     "PRESET_ROLE", turn == null ? "" : turn.preset().instructions());
             return org.springframework.ai.chat.prompt.PromptTemplate.builder().template(systemTemplate(turn)).variables(params).build().render();

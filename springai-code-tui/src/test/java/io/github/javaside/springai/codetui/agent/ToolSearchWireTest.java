@@ -132,7 +132,7 @@ class ToolSearchWireTest {
                     assertEquals(1, Collections.frequency(requests.get(i), entry));
                     assertEquals(i == 1 || i == 4 ? 1 : 0, Collections.frequency(requests.get(i), target));
                 }
-                Files.writeString(root.resolve(".codetui/presets/narrow.md"), "---\nid: narrow\nname: 受限\ntools: {include: [Read, Task]}\n---\n");
+                Files.writeString(root.resolve(".codetui/presets/narrow.md"), "---\nid: narrow\nname: 受限\ntools: {include: [Read, Task, mcp__demo__read]}\n---\n");
                 agent.presets().reload();
                 long teacherTokens = agent.contextStats().systemPromptTokens();
                 agent.presets().select("minimal",false);
@@ -149,6 +149,7 @@ class ToolSearchWireTest {
                     runner.runInBackground(child, "occupy", "occupy");
                     assertTrue(occupied.await(10, java.util.concurrent.TimeUnit.SECONDS));
                     assertTrue(runner.runInBackground(child,"queued", "restricted").contains("task_"));
+                    mcp.addConnectedForTest("demo", List.of(tool(NAME)));
                     agent.presets().select("all",false);
                     release.countDown();
                     assertTrue(queued.await(10, java.util.concurrent.TimeUnit.SECONDS));

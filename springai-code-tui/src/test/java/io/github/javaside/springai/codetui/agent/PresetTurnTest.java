@@ -9,7 +9,7 @@ class PresetTurnTest {
         var roots = PresetLoader.roots();
         var inputs = new AgentTools.PromptInputs("environment", "dir", "git", "memory", "{project}", "");
         for (var mode : java.util.List.of("direct", "deferred", "hidden")) {
-            var entries = java.util.stream.Stream.of("TodoWrite", "BraveWebSearch").map(name ->
+            var entries = java.util.stream.Stream.of("TodoWrite", "BraveWebSearch", "MemoryView").map(name ->
                     new io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.Entry(new org.springframework.ai.tool.ToolCallback() {
                         public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
                             return org.springframework.ai.tool.definition.ToolDefinition.builder().name(name).description("test").inputSchema("{}").build();
@@ -26,8 +26,24 @@ class PresetTurnTest {
             assertFalse(text.contains("Skill"));
             assertTrue(text.contains("BraveWebSearch"));
             assertFalse(text.contains("webFetch"));
+            if (mode.equals("direct")) {
+                assertTrue(text.contains("MemoryView"));
+                assertFalse(text.contains("\nmemory\n"));
+            }
             assertTrue(text.contains("{project}"));
         }
+    }
+    @Test void restrictedPlanAndReadOnlyMemoryDoNotAdvertiseWrites() {
+        var inputs = new AgentTools.PromptInputs("environment", "dir", "git", "MemoryCreate", "project", "");
+        var plan = new io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.Plan(
+                java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.Map.of());
+        var turn = new PresetTurn(PresetLoader.roots().get("dev"),plan);
+        var text = inputs.render(turn,"model",io.github.javaside.springai.codetui.agent.prompt.PermissionModePrompt.of(
+                io.github.javaside.springai.codetui.agent.permission.PermissionMode.PLAN));
+        assertTrue(text.contains("计划模式"));
+        assertFalse(text.contains("ExitPlanMode"));
+        assertFalse(text.contains("Grep"));
+        assertFalse(text.contains("MemoryCreate"));
     }
     @Test void independentMemoryControls() {
         for (boolean memory : new boolean[]{true,false}) for (boolean recall : new boolean[]{true,false}) {
