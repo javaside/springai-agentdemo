@@ -486,14 +486,18 @@ public final class McpRegistry implements UiChangeSource {
     public List<ToolCallback> toolsForDispatch(java.util.function.Predicate<String> allowed, boolean explicitlySelected) {
         List<ToolCallback> direct = new ArrayList<>();
         List<ToolCallback> deferred = new ArrayList<>();
+        Map<String, String> owners = new LinkedHashMap<>();
         for (var group : authorizedGroups(explicitlySelected)) {
             var filtered = group.tools().stream().filter(t -> allowed.test(t.getToolDefinition().name())).toList();
             if (filtered.isEmpty()) continue;
             if (explicitlySelected || group.exposure() == McpServerConfig.Exposure.DIRECT) direct.addAll(filtered);
-            else deferred.addAll(filtered);
+            else {
+                deferred.addAll(filtered);
+                filtered.forEach(t -> owners.put(t.getToolDefinition().name(), group.name()));
+            }
         }
         if (!deferred.isEmpty() && allowed.test(McpDiscoveryAdvisor.POLICY_NAME)) {
-            direct.add(discovery.deferred(deferred, raw -> new PermissionCallback(
+            direct.add(discovery.deferred(deferred, owners, raw -> new PermissionCallback(
                     new ToolEventCallback(raw, listener, null, searchHooks), permissionEngine, listener)));
         }
         return direct;

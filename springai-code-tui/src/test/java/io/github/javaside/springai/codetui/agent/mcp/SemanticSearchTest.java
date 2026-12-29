@@ -51,6 +51,39 @@ class SemanticSearchTest {
     static List<String> search(ToolIndex index, String scope, String query) {
         return index.search(new ToolSearchRequest(scope, query, 5, null)).toolReferences().stream().map(ToolReference::toolName).toList();
     }
+    @Test void replacingCatalogDiscardsInFlightMatches() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        server.createContext("/api/embed", exchange -> {
+            try (exchange) {
+                var input = new ObjectMapper().readTree(exchange.getRequestBody().readAllBytes()).path("input");
+                started.countDown();
+                try { if (!resume.await(10, java.util.concurrent.TimeUnit.SECONDS)) return; }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+                var rows = Collections.nCopies(input.size(), List.of(1, 0));
+                var bytes = new ObjectMapper().writeValueAsBytes(Map.of("embeddings", rows));
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        env.put("CODETUI_EMBEDDING_FALLBACK", "strict");
+        var index = new McpDiscoveryAdvisor.Names(SemanticSearch.from(env));
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            index.indexTools("a", List.of(DOCS.get(0)));
+            var pending = worker.submit(() -> search(index, "a", "photograph"));
+            assertTrue(started.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            index.indexTools("a", List.of(DOCS.get(1)));
+            resume.countDown();
+            assertEquals(List.of(), pending.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(List.of(LIST), search(index, "a", LIST));
+        } finally {
+            resume.countDown();
+            worker.shutdownNow();
+            index.clearIndex("a");
+        }
+    }
+
     @Test void replacingCatalogCannotSendRevokedTools() {
         var config = SemanticSearch.from(env);
         var index = new McpDiscoveryAdvisor.Names(config);

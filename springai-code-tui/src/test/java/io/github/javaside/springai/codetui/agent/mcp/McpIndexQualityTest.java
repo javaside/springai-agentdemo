@@ -115,6 +115,64 @@ class McpIndexQualityTest {
         } finally { index.clearIndex(SCOPE); }
     }
 
+    @Test void fullNameIsCaseSensitiveRegardlessOfRegistrationOrder() {
+        String lower = McpClientManager.prefixedName("doc", "get");
+        String upper = McpClientManager.prefixedName("doc", "GET");
+        var index = new McpDiscoveryAdvisor.Names();
+        try {
+            for (var order : List.of(List.of(lower, upper), List.of(upper, lower))) {
+                index.indexTools(SCOPE, order.stream().map(n -> new ToolReference(n, null, "neutral")).toList());
+                for (var name : order) assertEquals(List.of(name), find(index, name));
+            }
+        } finally { index.clearIndex(SCOPE); }
+    }
+
+    @Test void servicePrefixDoesNotIncludeNestedService() {
+        var index = new McpDiscoveryAdvisor.Names();
+        try {
+            index.indexTools(SCOPE, List.of(new ToolReference("mcp__doc__get", null, "neutral"),
+                    new ToolReference("mcp__doc__GET", null, "neutral"),
+                    new ToolReference("mcp__doc__archive__read", null, "neutral")));
+            assertEquals(Set.of("mcp__doc__get", "mcp__doc__GET"), Set.copyOf(find(index, "doc")));
+        } finally { index.clearIndex(SCOPE); }
+    }
+
+    @Test void dottedServiceMatchesOriginalAndFormattedNames() {
+        var index = new McpDiscoveryAdvisor.Names();
+        String name = McpClientManager.prefixedName("git.tools", "list");
+        try {
+            index.indexTools(SCOPE, List.of(new ToolReference(name, null, "neutral"),
+                    new ToolReference("mcp__other__git", null, "neutral")));
+            for (var query : List.of("git.tools", "gittools")) assertEquals(List.of(name), find(index, query));
+        } finally { index.clearIndex(SCOPE); }
+    }
+
+    @Test void actualDispatchPreservesDoubleUnderscoresInBothSegments(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var file = java.nio.file.Files.writeString(root.resolve("mcp.json"), """
+                {"mcpServers":{"doc":{"command":"echo","enabled":false,"exposure":"deferred"},
+                "doc__archive":{"command":"echo","enabled":false,"exposure":"deferred"},
+                "git.tools":{"command":"echo","enabled":false,"exposure":"deferred"}}}
+                """);
+        var reg = McpRegistry.initForTest(root, new io.github.javaside.springai.codetui.agent.seam.StubListener(),
+                McpConfigLoader.loadAll(null, file));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var doc = ToolSearchLoopTest.target(McpClientManager.prefixedName("doc", "archive__write"), calls);
+        var archive = ToolSearchLoopTest.target(McpClientManager.prefixedName("doc__archive", "read"), calls);
+        var git = ToolSearchLoopTest.target(McpClientManager.prefixedName("git.tools", "list"), calls);
+        try {
+            reg.addConnectedForTest("doc", List.of(doc));
+            reg.addConnectedForTest("doc__archive", List.of(archive));
+            reg.addConnectedForTest("git.tools", List.of(git));
+            var snapshot = reg.toolsForDispatch(n -> true, false).get(0);
+            for (boolean stream : List.of(false, true)) {
+                assertEquals(List.of(doc), ToolSearchLoopTest.discover(reg.discovery(), snapshot, "doc", stream));
+                assertEquals(List.of(archive), ToolSearchLoopTest.discover(reg.discovery(), snapshot, "doc__archive", stream));
+                assertEquals(List.of(git), ToolSearchLoopTest.discover(reg.discovery(), snapshot, "git.tools", stream));
+            }
+            assertEquals(0, calls.get());
+        } finally { reg.close(); }
+    }
+
     @Test void identicalOperationsAndExplicitService() {
         var index = new McpDiscoveryAdvisor.Names();
         String first = "mcp__gitlab__search";
