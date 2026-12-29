@@ -56,7 +56,9 @@ tools: Read, Grep, Glob                                      ← allowTools 白�
 You are a codebase exploration specialist...                ← systemPrompt 正文
 ```
 
-- `tools` 为空 = 继承全部工具；`disallowedTools` 在 allow 结果上再剔除。
+- `tools` 为空表示不额外限制子任务可用工具；`disallowedTools` 在允许范围内再剔除。两者按完整注册名匹配。
+- [MCP 按需发现](mcp.md)：`tools` 非空时，点名的获准工具（如 `mcp__chrome_devtools__take_screenshot`）直接提供，即使服务配置为 `deferred`。只写 `ToolSearch` 不会放开其他工具；禁用、`hidden` 和拒绝规则优先。
+- 每次派发独立发现，不能复用主回合或其他子任务的可见工具。配置向量检索后可复用文本向量，但不共享授权。后台任务需要审批时仍就地拒绝。
 - `model` 可空——这是定义层的**静态**默认值，可被下面 §3.1 的**按次覆盖**盖过。
 - 内置四件：`general-purpose`（几乎全工具）、`explore`/`plan`（只读三件套）、
   `bash`（Bash 系列）。

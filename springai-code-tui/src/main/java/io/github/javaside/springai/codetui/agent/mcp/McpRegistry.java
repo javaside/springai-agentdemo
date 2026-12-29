@@ -116,6 +116,11 @@ public final class McpRegistry implements UiChangeSource {
     private final MediaArtifactStore mediaStore;
     private final ToolResultMediaHandler mediaHandler;
     private final PermissionEngine permissionEngine;
+    private volatile io.github.javaside.springai.codetui.agent.hooks.HookRegistry searchHooks;
+
+    public void bindSearchHooks(io.github.javaside.springai.codetui.agent.hooks.HookRegistry hooks) {
+        this.searchHooks = hooks;
+    }
 
     /**
      * 已 {@link #close()}。启动期后台连接是<b>唯一</b>能在 close 之后仍拿到一个活 client 的路径——
@@ -167,7 +172,20 @@ public final class McpRegistry implements UiChangeSource {
         return uiVersion.get();
     }
 
+    private final McpDiscoveryAdvisor discovery;
+
+    public McpDiscoveryAdvisor discovery() { return discovery; }
+
+    public org.springframework.ai.tool.definition.ToolDefinition searchDefinition() {
+        return discovery.definition();
+    }
+
     private McpRegistry(Path root, AgentListener listener, PermissionEngine permissionEngine) {
+        this(root, listener, permissionEngine, Map.of());
+    }
+
+    private McpRegistry(Path root, AgentListener listener, PermissionEngine permissionEngine, Map<String,String> env) {
+        this.discovery = McpDiscoveryAdvisor.create(env);
         this.root = root;
         this.listener = listener;
         this.mediaStore = new MediaArtifactStore(root.resolve(".codetui").resolve("artifacts"), root);
@@ -184,12 +202,15 @@ public final class McpRegistry implements UiChangeSource {
      *                         MCP 工具在这里就要被装饰，等不到 build。
      */
     public static McpRegistry init(Path root, AgentListener listener, PermissionEngine permissionEngine) {
-        return init(root, listener, McpConfigLoader.loadAll(root), permissionEngine);
+        return start(new McpRegistry(root, listener, permissionEngine, System.getenv()), McpConfigLoader.loadAll(root));
     }
 
     static McpRegistry init(Path root, AgentListener listener, List<McpConfigLoader.LoadedServer> loaded,
                             PermissionEngine permissionEngine) {
-        McpRegistry reg = new McpRegistry(root, listener, permissionEngine);
+        return start(new McpRegistry(root, listener, permissionEngine), loaded);
+    }
+
+    private static McpRegistry start(McpRegistry reg, List<McpConfigLoader.LoadedServer> loaded) {
         for (McpConfigLoader.LoadedServer l : loaded) {
             reg.entries.put(l.config().name(), new Entry(l));
         }
@@ -462,11 +483,68 @@ public final class McpRegistry implements UiChangeSource {
         return out;
     }
 
+    public List<ToolCallback> toolsForDispatch(java.util.function.Predicate<String> allowed, boolean explicitlySelected) {
+        List<ToolCallback> direct = new ArrayList<>();
+        List<ToolCallback> deferred = new ArrayList<>();
+        Map<String, String> owners = new LinkedHashMap<>();
+        for (var group : authorizedGroups(explicitlySelected)) {
+            var filtered = group.tools().stream().filter(t -> allowed.test(t.getToolDefinition().name())).toList();
+            if (filtered.isEmpty()) continue;
+            if (explicitlySelected || group.exposure() == McpServerConfig.Exposure.DIRECT) direct.addAll(filtered);
+            else {
+                deferred.addAll(filtered);
+                filtered.forEach(t -> owners.put(t.getToolDefinition().name(), group.name()));
+            }
+        }
+        if (!deferred.isEmpty() && allowed.test(McpDiscoveryAdvisor.POLICY_NAME)) {
+            direct.add(discovery.deferred(deferred, owners, raw -> new PermissionCallback(
+                    new ToolEventCallback(raw, listener, null, searchHooks), permissionEngine, listener)));
+        }
+        return direct;
+    }
+
+    /** 仅提前排除无条件 deny，参数相关规则仍由原 PermissionCallback 在执行时判定。 */
+    public List<ToolGroup> authorizedGroups(boolean explicitlySelected) {
+        var denied = permissionEngine.effectiveRules().stream()
+                .filter(r -> r.behavior() == io.github.javaside.springai.codetui.agent.permission.PermissionBehavior.DENY
+                        && r.pattern() == null).toList();
+        java.util.function.Predicate<String> blocked = name -> denied.stream()
+                .anyMatch(rule -> rule.matches(name, "", false, root));
+        List<ToolGroup> result = new ArrayList<>();
+        for (var group : toolGroups()) {
+            if (!explicitlySelected && group.exposure() == McpServerConfig.Exposure.DEFERRED
+                    && blocked.test("ToolSearch")) continue;
+            var tools = group.tools().stream().filter(t -> !blocked.test(t.getToolDefinition().name())).toList();
+            if (!tools.isEmpty()) result.add(new ToolGroup(group.name(), group.exposure(), tools));
+        }
+        return result;
+    }
+
+    public record ToolGroup(String name, McpServerConfig.Exposure exposure, List<ToolCallback> tools) { }
+
+    /** 锁内只复制注册信息，定义解析与授权筛选在锁外完成。 */
+    public synchronized List<ToolGroup> toolGroups() {
+        List<ToolGroup> groups = new ArrayList<>();
+        entries.forEach((name, entry) -> {
+            var mode = entry.loaded.config().exposure();
+            if (entry.enabled && !entry.tools.isEmpty() && mode != McpServerConfig.Exposure.HIDDEN) {
+                groups.add(new ToolGroup(name, mode, List.copyOf(entry.tools)));
+            }
+        });
+        return List.copyOf(groups);
+    }
+
+    public Map<String, List<ToolCallback>> activeToolsByServer() {
+        Map<String, List<ToolCallback>> groups = new LinkedHashMap<>();
+        for (var group : toolGroups()) groups.put(group.name(), group.tools());
+        return groups;
+    }
+
     /** 当前「已启用且已连接」server 的已装饰工具（每回合快照）。 */
     public synchronized List<ToolCallback> activeTools() {
         List<ToolCallback> out = new ArrayList<>();
         for (Entry e : entries.values()) {
-            if (e.enabled) {
+            if (e.enabled && e.loaded.config().exposure() == McpServerConfig.Exposure.DIRECT) {
                 out.addAll(e.tools);
             }
         }
@@ -660,6 +738,7 @@ public final class McpRegistry implements UiChangeSource {
      */
     public void close() {
         closed = true;
+        discovery.close();
         for (ExecutorService pool : connectPools) {
             pool.shutdownNow();
         }

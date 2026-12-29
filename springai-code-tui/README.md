@@ -138,12 +138,20 @@ DeepSeek 现役内置模型为 `deepseek-flash`（快 · 便宜 · 支持图片�
 模型。没有专门的斜杠命令；可选模型与 `/model` 选择器里看到的一致，机制细节见
 [subagent.md §3.1](docs/guide/subagent.md#31-子-agent-指定模型2026-09-09)。
 
+## MCP 工具太多时，如何减少每次请求的开销？
+
+在 `.codetui/mcp.json` 或 `~/.codetui/mcp.json` 中，给工具较多的服务加上 `"exposure": "deferred"`。空闲时执行 `/reload`，等 `/mcp` 显示已连接，再用 `/context` 检查「常驻工具」里的 `toolSearchTool` 和「按需加载工具池」里的全部候选。回合结束后再看「上一回合 · 主 Agent 按需工具」，确认哪些阶段发生了：搜索命中不等于已加载，加载也不等于实际调用。
+
+默认用 Spring AI 官方工具发现和本地 Lucene，无需向量模型。模型先搜索，下一次请求才带上命中工具的完整定义。常用服务可保持 `direct`（默认），不想提供给模型的服务可设为 `hidden`。隐藏不会停止服务进程。
+
+如需语义匹配，可显式选择 `vector` 或 `hybrid`。这会把获准的候选名称、描述和搜索词发送给指定的 Embedding 服务。配置示例、故障降级和隐私边界见 [MCP 指南](docs/guide/mcp.md)，本地评测见 [路线图](ROADMAP.md)。
+
 ## 常用操作
 
 - `/model`：切换模型；在列表按 `→` 进入当前高亮模型的思考设置（模式开关 + provider 原生强度/token 预算），按模型独立记忆。
-- `/context`：查看上下文占用明细（事件分桶、占用总数、构成占比、缓存命中率）；`/compact`：压缩上下文。
+- `/context`：查看上下文构成、模型缓存命中率、检索状态，以及[当前配置估算与上一主回合统计](docs/guide/mcp.md#如何读懂工具统计)。工具定义的少发或多发量是估算，不是账单。`/compact` 压缩会话历史。
 - `/skills`、`/skill`：管理技能（Enter 启用/禁用，禁用的技能模型不可见）、为本条消息指定技能；`/reload`：重扫技能目录并重载 MCP 配置（改动即时生效，无需重启）。
-- `/mcp`：运行期管理 MCP 服务（Enter 启停、`r` 重载配置）。
+- `/mcp`：查看工具检索策略或降级原因，Enter 启停服务，`r` 重载 `mcp.json`。修改 `config.env` 需重启。
 - `/tasks`：查看后台任务。
 - `/goal <条件>`：设定目标循环——agent 跨轮自主推进（每轮结束由独立小模型评估是否达成，未达成则带着结论继续），配轮数 / 无进展 / token 预算三重熔断与两级 Esc（暂停 → 终止，发消息即恢复）；`/goal` 查看状态面板与最近评估轨迹，`/goal stop` 清除；`/goal-pause` / `/goal-resume` / `/goal-stop`，goal 随会话落盘、`-c` 可续。
 - `/continue`：继续执行恢复会话中未完成的计划。

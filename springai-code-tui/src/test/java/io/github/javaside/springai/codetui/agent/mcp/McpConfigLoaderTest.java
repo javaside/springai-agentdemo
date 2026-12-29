@@ -14,6 +14,28 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class McpConfigLoaderTest {
+    @Test
+    void projectExposureNeverFallsBackToUserDirect(@TempDir Path root) throws Exception {
+        Path user = write(root, "u", """
+                {"mcpServers":{"a":{"command":"echo"}}}
+                """);
+        Path project = write(root, "p", """
+                {"mcpServers":{"a":{"command":"echo","exposure":"typo"},
+                "b":{"type":"http","url":"https://example.org/mcp","exposure":"deferred"}}}
+                """);
+        var configs = McpConfigLoader.loadAll(user, project);
+        assertEquals(List.of("b"), configs.stream().map(c -> c.config().name()).toList());
+        assertEquals(List.of("b"), McpConfigLoader.load(user, project).stream().map(McpServerConfig::name).toList());
+    }
+
+    @Test void brokenHiddenOrDisabledProjectCannotExposeUser(@TempDir Path root) throws Exception {
+        var user = write(root, "user.json", "{\"mcpServers\":{\"a\":{\"command\":\"echo\"}}}");
+        for (String entry : List.of("{\"exposure\":\"hidden\"}", "{\"enabled\":false,\"command\":\"echo\"}")) {
+            var project = write(root, "project.json", "{\"mcpServers\":{\"a\":" + entry + "}}");
+            assertTrue(McpConfigLoader.load(user, project).isEmpty());
+            assertTrue(McpConfigLoader.loadAll(user, project).stream().noneMatch(c -> c.config().enabled()));
+        }
+    }
 
     private static Path write(Path dir, String name, String content) throws Exception {
         Path f = dir.resolve(name);

@@ -23,6 +23,8 @@ import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.scheduler.Schedulers;
 import org.springframework.ai.chat.model.ToolContext;
+import io.github.javaside.springai.codetui.agent.session.ToolCost;
+import io.github.javaside.springai.codetui.agent.session.ToolTurn;
 import org.springframework.ai.tool.ToolCallback;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectingChatModel;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectionText;
@@ -158,6 +160,43 @@ public final class CodingAgent implements SubmitHandler {
     private volatile HookRegistry hookRegistry;
     /** 系统提示词估算 token（装配期快照，每回合固定重发）；contextStats() 分类展示用，单-client 桩路径为 0。 */
     private final long systemPromptTokens;
+    private volatile List<ToolCallback> builtinTools = List.of();
+
+    private final java.util.concurrent.atomic.AtomicReference<ToolTurn> measuring = new java.util.concurrent.atomic.AtomicReference<>();
+    private volatile ToolTurn.Summary previousTools;
+
+    @Override public ToolTurn.Summary lastToolTurn() { return previousTools; }
+
+    private synchronized void finishTools(ToolTurn turn, String outcome) {
+        if (measuring.compareAndSet(turn, null)) previousTools = turn.snapshot(outcome);
+    }
+
+    @Override public String searchStatus() {
+        return mcpRegistry == null ? "" : mcpRegistry.discovery().status();
+    }
+
+    @Override
+    public List<ToolCost> toolCosts() {
+        var rows = new java.util.ArrayList<ToolCost>();
+        rows.add(ToolCost.estimate("内置", builtinTools, tokenCountEstimator::estimate));
+        if (mcpRegistry != null) {
+            var groups = mcpRegistry.authorizedGroups(false);
+            var deferred = io.github.javaside.springai.codetui.agent.mcp.McpServerConfig.Exposure.DEFERRED;
+            if (groups.stream().anyMatch(group -> group.exposure() == deferred)) {
+                var search = mcpRegistry.searchDefinition();
+                rows.add(new ToolCost(search.name(), 1, ToolCost.definitionTokens(search, tokenCountEstimator::estimate)));
+            }
+            for (var group : groups) {
+                var cost = ToolCost.estimate("MCP " + group.name(), group.tools(), tokenCountEstimator::estimate);
+                rows.add(new ToolCost(cost.source(), cost.count(), cost.tokens(), group.exposure() == deferred));
+            }
+        }
+        return List.copyOf(rows);
+    }
+
+    public void bindBuiltinTools(List<ToolCallback> tools) {
+        builtinTools = List.copyOf(tools);
+    }
     private volatile String model = MODELS.get(0).id();   // 运行时可经 /model 切换，对后续回合生效
 
     /** L2 开关（全参构造注入；旧 telescoping 重载默认 ALL——测试必须可控，不读环境变量）。 */
@@ -589,6 +628,8 @@ public final class CodingAgent implements SubmitHandler {
         // 会话 id 快照：defer 体内（reactive 线程）读 volatile sessionId，而 /clear 在 UI 线程换 id——
         // 与 handleErrorWithRetryPrefix 等处的快照纪律对齐，本回合 toolContext 与记忆键取同一 id、不撕裂。
         String sidSnapshot = sessionId;
+        var toolTurn = new ToolTurn(part -> tokenCountEstimator.estimate(part));
+        measuring.set(toolTurn);
         String effectiveOutbound = effectiveText;   // 重放表达式恒从 submit 闭包原始值重建（composeResumeUser 唯一输入）
         // 组装/订阅整体移入 defer：续跑重订阅 = 每轮经 defer 重建 spec（同一 chatClientResponse Flux 实例二次
         // 订阅抛 IllegalStateException: No StreamAdvisors——defer 内重建是重订阅安全的唯一形态，V1 实证）。
@@ -604,6 +645,8 @@ public final class CodingAgent implements SubmitHandler {
             if (resub == 1) {
                 outboundUser = effectiveOutbound;
             } else {
+                // L2 续跑可能已无候选，发现 Advisor 会整段跳过，不能沿用上一次的成本。
+                toolTurn.candidates(List.of());
                 ResumeShape shape = prepareResume(sessionId, disposed, resumeFromQuota);
                 if (shape == ResumeShape.FROM_TEXT) {
                     // 原子取走 delivered+pending 全部原文（单锁）；返回后 pending 必空 → Interjecting 该轮早退，
@@ -620,10 +663,14 @@ public final class CodingAgent implements SubmitHandler {
             if (outboundUser != null) {
                 spec = spec.user(outboundUser);
             }
-            // MCP 工具快照注入（每轮重取 activeTools——与冷流重走语义一致，/mcp 启停即时生效）。
-            Object[] mcpTools = mcpRegistry == null ? null : mcpRegistry.activeTools().toArray();
-            if (mcpTools != null && mcpTools.length > 0) {
-                spec = spec.tools(mcpTools);
+            // 只在本轮有已授权的延迟工具时替代默认工具循环。
+            if (mcpRegistry != null) {
+                var mcpTools = mcpRegistry.toolsForDispatch(name -> true, false);
+                if (!mcpTools.isEmpty()) spec = spec.tools(mcpTools.toArray());
+                if (io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.required(mcpTools)) {
+                    spec = spec.advisors(mcpRegistry.discovery()).advisors(a -> a.param(
+                            io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.SCOPE, sidSnapshot));
+                }
             }
             return spec
                     .options(perRequestOptions.mutate())   // 每次请求按当前所选模型覆盖（mutate 回 native builder，保留 maxTokens 等）
@@ -633,6 +680,7 @@ public final class CodingAgent implements SubmitHandler {
                             .param(AgentTools.PERMISSION_MODE_KEY, PermissionModePrompt.of(permissionMode())))
                     .toolContext(Map.of(
                             "turnId", turnId,
+                            ToolTurn.KEY, toolTurn,
                             ToolEventCallback.SESSION_ID_KEY, sidSnapshot,
                             // 会话召回工具（conversation_search）的读位：它只从 ToolContext 取 chat_memory_conversation_id，
                             // 缺了恒返回 unavailable。SessionMemoryAdvisor 只写 advisor context 不写 toolContext（官方靠
@@ -663,6 +711,9 @@ public final class CodingAgent implements SubmitHandler {
                             listener.onQuotaWaitScheduled(turnId, resetAtEpochMs, reason);
                         }))
                 .doOnNext(resp -> handleChunk(resp, turnId))
+                .doOnComplete(() -> finishTools(toolTurn, "完成"))
+                .doOnError(error -> finishTools(toolTurn, "失败"))
+                .doOnCancel(() -> finishTools(toolTurn, "取消"))
                 // 终态错误一次（解包 L2 包装 + 拼重试前缀文案；l2 计数 = resubscriptions-1）。
                 .doOnError(err -> handleErrorWithRetryPrefix(unwrapL2(err), turnId,
                         l1Retries.get(), resubscriptions.get() - 1))
@@ -1266,6 +1317,10 @@ public final class CodingAgent implements SubmitHandler {
      */
     @Override
     public void switchContext(String targetSessionId) {
+        synchronized (this) {
+            measuring.set(null);
+            previousTools = null;
+        }
         if (goalManager != null) {
             goalManager.reset();   // 回 INACTIVE、换代、不落盘（旧会话快照留给 /resume，见 clearContext 注释）
         }
@@ -1310,6 +1365,7 @@ public final class CodingAgent implements SubmitHandler {
     public void deleteSession(String sessionId) {
         if (sessionRepository != null && sessionId != null) {
             sessionRepository.delete(sessionId);
+            if (mcpRegistry != null) mcpRegistry.discovery().evictSession(sessionId);
         }
     }
 

@@ -91,6 +91,28 @@ class McpRegistryTest {
     }
 
     @Test
+    void groupsFollowRegistryNotToolNames(@TempDir Path root) throws Exception {
+        Path f = writeCfg(root, "one", true);
+        var reg = McpRegistry.initForTest(root, new ConversationState(),
+                List.of(bogus("one", false, f), bogus("two", false, f)));
+        try {
+            var a = fakeTool("opaque");
+            var b = fakeTool("other");
+            reg.addConnectedForTest("one", List.of(a));
+            reg.addConnectedForTest("two", List.of(b));
+            var snapshot = reg.activeToolsByServer();
+            assertEquals(Map.of("one", List.of(a), "two", List.of(b)), snapshot);
+            reg.disable("one");
+            assertEquals(Map.of("two", List.of(b)), reg.activeToolsByServer());
+            reg.reload(List.of());
+            assertTrue(reg.activeToolsByServer().isEmpty());
+            assertEquals(2, snapshot.size());
+        } finally {
+            reg.close();
+        }
+    }
+
+    @Test
     void disableRemovesToolsAndPersists(@TempDir Path root) throws Exception {
         Path f = writeCfg(root, "s1", true);
         McpRegistry reg = McpRegistry.initForTest(root, new ConversationState(), List.of(bogus("s1", false, f)));

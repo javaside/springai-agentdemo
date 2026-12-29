@@ -3,6 +3,8 @@ package io.github.javaside.springai.codetui.ui;
 import io.github.javaside.springai.codetui.agent.media.VisionBudget;
 import io.github.javaside.springai.codetui.agent.session.ContextStats;
 
+import io.github.javaside.springai.codetui.agent.session.ToolCost;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -27,7 +29,31 @@ public final class ContextUsage {
     private final Consumer<String> sink;           // 输出：灰色信息行下沉 scrollback
     private volatile ContextStats cached = ContextStats.empty();   // 状态栏节流缓存：refresh 写、suffix 读
 
+    private final Supplier<List<ToolCost>> costs;
+
     public ContextUsage(Supplier<ContextStats> source, Consumer<String> sink) {
+        this(source, sink, java.util.List::of);
+    }
+
+    ContextUsage(Supplier<ContextStats> source, Consumer<String> sink,
+                 Supplier<List<ToolCost>> costs) {
+        this(source, sink, costs, () -> "");
+    }
+
+    private final Supplier<String> searchStatus;
+
+    ContextUsage(Supplier<ContextStats> source, Consumer<String> sink, Supplier<List<ToolCost>> costs,
+                 Supplier<String> searchStatus) {
+        this(source, sink, costs, searchStatus, () -> null);
+    }
+
+    private final Supplier<io.github.javaside.springai.codetui.agent.session.ToolTurn.Summary> previous;
+
+    ContextUsage(Supplier<ContextStats> source, Consumer<String> sink, Supplier<List<ToolCost>> costs,
+                 Supplier<String> searchStatus, Supplier<io.github.javaside.springai.codetui.agent.session.ToolTurn.Summary> previous) {
+        this.previous = previous;
+        this.searchStatus = searchStatus;
+        this.costs = costs;
         this.source = source;
         this.sink = sink;
     }
@@ -37,6 +63,61 @@ public final class ContextUsage {
      * 只读快照，任何时刻都可查；尚无对话时各项为 0，明确提示「尚无对话历史」。
      */
     void report() {
+        reportSession();
+        String strategy = searchStatus.get();
+        if (!strategy.isBlank()) sink.accept("  工具检索：" + strategy);
+        reportDefinitions();
+        var turn = previous.get();
+        if (turn == null || turn.pool() == 0 && turn.estimated()) return;
+        sink.accept(String.format("  上一回合 · 主 Agent 按需工具（%s，%,d 次模型请求）", turn.outcome(), turn.requests()));
+        if (turn.pool() > 0) {
+            sink.accept(String.format("    工具池 %,d 个 · 搜索 %,d 次 · 命中 %,d 个",
+                    turn.pool(), turn.searches(), turn.discovered()));
+            sink.accept(String.format("    已加载 %,d 个 · 未加载 %,d 个 · 已调用 %,d 个（共 %,d 次）",
+                    turn.loaded(), turn.pool() - turn.loaded(), turn.called(), turn.attempts()));
+            turn.calls().forEach((name, count) -> {
+                String errors = count.exceptions() == 0 ? "" : "（异常 " + count.exceptions() + " 次）";
+                sink.accept("      " + name + "：" + count.attempts() + " 次" + errors);
+            });
+        }
+        if (!turn.estimated()) {
+            sink.accept("    工具定义成本估算不可用");
+            return;
+        }
+        sink.accept("    工具定义成本（估算，非账单）");
+        sink.accept(String.format(java.util.Locale.ROOT, "      全量加载累计：%,d token", turn.fullTokens()));
+        sink.accept(String.format(java.util.Locale.ROOT, "      按需加载累计：%,d token（含搜索入口）", turn.onDemandTokens()));
+        long delta = turn.savedTokens();
+        String direction = delta > 0 ? "少发" : delta < 0 ? "多发" : "差额";
+        String ratio = turn.fullTokens() == 0 ? "" : String.format(java.util.Locale.ROOT, "（%s%.1f%%）",
+                delta < 0 ? "增加 " : "节省 ", 100.0 * Math.abs(delta) / turn.fullTokens());
+        sink.accept(String.format(java.util.Locale.ROOT, "      累计%s：%,d token%s", direction, Math.abs(delta), ratio));
+        sink.accept(String.format(java.util.Locale.ROOT, "      单次加载峰值：%,d token（不含搜索入口）", turn.peakTokens()));
+    }
+
+    private void reportDefinitions() {
+        List<ToolCost> rows;
+        try {
+            rows = costs.get();
+        } catch (RuntimeException unavailable) {
+            // 外部定义可能包含敏感说明，异常文本不回显到终端。
+            sink.accept("  工具定义：当前估算不可用");
+            return;
+        }
+        if (rows.isEmpty()) return;
+        sink.accept("  工具定义（当前配置估算，非上次请求实付，不计入上下文占用）：");
+        for (boolean deferred : new boolean[]{false, true}) {
+            boolean first = true;
+            for (ToolCost row : rows) {
+                if (row.deferred() != deferred) continue;
+                if (first) sink.accept(deferred ? "  按需加载工具池（全部候选，非已加载量）" : "  常驻工具");
+                first = false;
+                sink.accept(String.format("    %s：%,d 个 · %,d token", row.source(), row.count(), row.tokens()));
+            }
+        }
+    }
+
+    private void reportSession() {
         ContextStats s = source.get();
         if (s == null) s = ContextStats.empty();
         sink.accept("📊 上下文用量");

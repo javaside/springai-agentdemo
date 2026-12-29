@@ -30,6 +30,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * 不涉及 ChatClient / listener / 压缩策略——故这几项传 null。
  */
 class CodingAgentContextTest {
+    @Test
+    void estimatesBuiltinsWithoutMcp() {
+        var agent = agentOver(null, LEN_ESTIMATOR);
+        agent.bindBuiltinTools(List.of(new org.springframework.ai.tool.ToolCallback() {
+            public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+                return org.springframework.ai.tool.definition.DefaultToolDefinition.builder()
+                        .name("read").description("file").inputSchema("{}").build();
+            }
+            public String call(String input) { throw new AssertionError(); }
+        }));
+        assertEquals(List.of(new io.github.javaside.springai.codetui.agent.session.ToolCost("内置", 1, 10)),
+                agent.toolCosts());
+    }
 
     /** 只回放预置事件/消息的假 SessionService；其余方法用不到，抛未支持。 */
     private static final class StubSessionService implements SessionService {

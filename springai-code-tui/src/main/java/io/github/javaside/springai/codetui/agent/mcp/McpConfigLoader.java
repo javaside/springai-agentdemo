@@ -39,14 +39,9 @@ public final class McpConfigLoader {
 
     /** 可测入口：显式两文件。项目级覆盖用户级同名项，保持插入顺序（用户项在前、项目新增在后）。 */
     public static List<McpServerConfig> load(Path userFile, Path projectFile) {
-        Map<String, McpServerConfig> merged = new LinkedHashMap<>();
-        for (McpServerConfig c : parseFile(userFile)) {
-            merged.put(c.name(), c);
-        }
-        for (McpServerConfig c : parseFile(projectFile)) {
-            merged.put(c.name(), c);
-        }
-        return new ArrayList<>(merged.values());
+        // 先覆盖再过滤，避免禁用的项目服务回退到用户层同名服务。
+        return loadAll(userFile, projectFile).stream().map(LoadedServer::config)
+                .filter(McpServerConfig::enabled).toList();
     }
 
     /** 配置来源层：决定 /mcp 面板标注与回写目标文件。 */
@@ -79,7 +74,7 @@ public final class McpConfigLoader {
         for (McpServerConfig c : parseFileAll(userFile)) {
             merged.put(c.name(), new LoadedServer(c, ConfigSource.USER, userFile));
         }
-        for (McpServerConfig c : parseFileAll(projectFile)) {
+        for (McpServerConfig c : parseFileAll(projectFile, merged::remove)) {
             merged.put(c.name(), new LoadedServer(c, ConfigSource.PROJECT, projectFile));
         }
         return List.copyOf(merged.values());
@@ -96,6 +91,10 @@ public final class McpConfigLoader {
     }
 
     private static List<McpServerConfig> parseFileAll(Path file) {
+        return parseFileAll(file, ignored -> { });
+    }
+
+    private static List<McpServerConfig> parseFileAll(Path file, java.util.function.Consumer<String> mask) {
         if (file == null || !Files.isRegularFile(file)) {
             return List.of();
         }
@@ -114,7 +113,16 @@ public final class McpConfigLoader {
         servers.properties().forEach(entry -> {
             McpServerConfig cfg;
             try {
-                cfg = parseEntry(entry.getKey(), entry.getValue());
+                JsonNode node = entry.getValue();
+                if (node.has("exposure")) {
+                    var mode = node.get("exposure");
+                    if (!mode.isString() || !List.of("direct", "deferred", "hidden").contains(mode.asString())) {
+                        log.warn("MCP server '{}' exposure 非法，忽略该服务及同名下层配置", entry.getKey());
+                        mask.accept(entry.getKey());
+                        return;
+                    }
+                }
+                cfg = parseEntry(entry.getKey(), node);
             } catch (RuntimeException e) {
                 // Jackson 3 asString()/asBoolean()/asLong() throw on wrong-shaped nodes;
                 // a bad single entry must degrade to skip, never crash startup.
@@ -123,6 +131,9 @@ public final class McpConfigLoader {
             }
             if (cfg != null) {
                 out.add(cfg);
+            } else if (entry.getValue().has("exposure") || entry.getValue().has("enabled")) {
+                // 限制可见性的条目即使缺少传输参数也不能退回同名用户服务。
+                mask.accept(entry.getKey());
             }
         });
         return out;
@@ -168,7 +179,12 @@ public final class McpConfigLoader {
             envNode.properties().forEach(e -> env.put(e.getKey(), e.getValue().asString()));
         }
         return new McpServerConfig.StdioServerConfig(name, enabled, timeout,
-                commandNode.asString(), List.copyOf(args), Map.copyOf(env));
+                commandNode.asString(), List.copyOf(args), Map.copyOf(env), exposure(node));
+    }
+
+    private static McpServerConfig.Exposure exposure(JsonNode node) {
+        return node.has("exposure") ? McpServerConfig.Exposure.valueOf(
+                node.get("exposure").asString().toUpperCase(java.util.Locale.ROOT)) : McpServerConfig.Exposure.DIRECT;
     }
 
     private static McpServerConfig parseHttp(String name, JsonNode node,
@@ -198,7 +214,7 @@ public final class McpConfigLoader {
                 }
             }
         }
-        return new McpServerConfig.HttpServerConfig(name, enabled, timeout, url, Map.copyOf(headers));
+        return new McpServerConfig.HttpServerConfig(name, enabled, timeout, url, Map.copyOf(headers), exposure(node));
     }
 
     /**

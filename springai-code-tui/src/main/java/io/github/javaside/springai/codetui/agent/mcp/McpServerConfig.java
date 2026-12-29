@@ -34,9 +34,16 @@ public sealed interface McpServerConfig
      * @param env     追加环境变量（可空 → 空 map）
      */
     record StdioServerConfig(String name, boolean enabled, Duration timeoutMs,
-                             String command, List<String> args, Map<String, String> env)
+                             String command, List<String> args, Map<String, String> env, Exposure exposure)
             implements McpServerConfig {
+        public StdioServerConfig(String name, boolean enabled, Duration timeoutMs,
+                                 String command, List<String> args, Map<String, String> env) {
+            this(name, enabled, timeoutMs, command, args, env, Exposure.DIRECT);
+        }
     }
+
+    enum Exposure { DIRECT, DEFERRED, HIDDEN }
+    Exposure exposure();
 
     /**
      * Streamable HTTP 传输配置：连接远程 MCP server。
@@ -49,7 +56,10 @@ public sealed interface McpServerConfig
      * @param headers 请求头，值已在 loader 完成 {@code ${ENV_VAR}} 插值；可空 → 空 map
      */
     record HttpServerConfig(String name, boolean enabled, Duration timeoutMs,
-                            String url, Map<String, String> headers)
+                            String url, Map<String, String> headers, Exposure exposure)
             implements McpServerConfig {
+        public HttpServerConfig(String name, boolean enabled, Duration timeoutMs, String url, Map<String, String> headers) {
+            this(name, enabled, timeoutMs, url, headers, Exposure.DIRECT);
+        }
     }
 }

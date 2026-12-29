@@ -38,6 +38,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * （{@code activeTools}/{@code toolCount}）而不是断状态字。
  */
 class McpRegistryReloadTest {
+    @Test
+    void exposureAloneChangesReloadAndVisibility(@TempDir Path root) throws Exception {
+        Path file = root.resolve("mcp.json");
+        var registry = McpRegistry.initForTest(root, new ConversationState(), List.of());
+        try {
+            for (String mode : List.of("direct", "deferred", "hidden")) {
+                java.nio.file.Files.writeString(file, """
+                        {"mcpServers":{"a":{"command":"echo","enabled":false,"exposure":"%s"}}}
+                        """.formatted(mode));
+                var result = registry.reload(McpConfigLoader.loadAll(null, file));
+                if (!mode.equals("direct")) assertEquals(1, result.replaced());
+                registry.addConnectedForTest("a", List.of(ToolSearchLoopTest.target("read", new java.util.concurrent.atomic.AtomicInteger())));
+                assertEquals(mode.equals("direct") ? 1 : 0, registry.activeTools().size());
+                assertEquals(mode.equals("hidden") ? 0 : 1, registry.activeToolsByServer().size());
+            }
+        } finally { registry.close(); }
+    }
 
     private static ToolCallback fakeTool(String name) {
         return new ToolCallback() {

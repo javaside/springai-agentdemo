@@ -85,7 +85,16 @@ public final class ToolEventCallback implements ToolCallback {
         CURRENT_TURN.set(turnId);
         CURRENT_TASK.set(taskId);
         try {
-            String out = (toolContext == null) ? delegate.call(toolInput) : delegate.call(toolInput, toolContext);
+            var stats = taskId == null ? io.github.javaside.springai.codetui.agent.session.ToolTurn.from(toolContext) : null;
+            boolean counted = stats != null && stats.started(name);
+            String out;
+            try {
+                out = (toolContext == null) ? delegate.call(toolInput) : delegate.call(toolInput, toolContext);
+            } catch (RuntimeException ex) {
+                if (counted) stats.failed(name);
+                throw ex;
+            }
+            if (stats != null && name.equals("ToolSearch")) stats.found(out);
             // Post 钩子：stdout 追加在 onToolFinished 之前——lint 输出 UI 与模型都可见
             // （与 TodoStaleReminder 的「之后追加」方向相反，同为有意选择，见 spec §7）。
             // 失败钩子经 onHookNotice 回执（spec 执行语义表「UI 一行提示」）。

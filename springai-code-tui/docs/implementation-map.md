@@ -222,10 +222,10 @@ DeepSeek 内部（DeepSeekProvider.chatModel）
 ### advisor 链（order 决定顺序，不是数组顺序）
 
 ```
-PreflightCompactionAdvisor      HIGHEST + 999    ← 最外层，压缩发生在历史注入之前
-SessionMemoryAdvisor (spring-ai-session-advisor) HIGHEST + 1000   ← before() 追加 user + 注入活跃视图；after() 落盘 assistant
-SessionIdStreamGuardAdvisor     HIGHEST + 1001   ← 补一条携 context 的空 assistant，修 OpenAI 空流
-ToolCallingAdvisor (lib)                          ← 装了 ResilientToolCallingManager
+ToolCallingAdvisor 或 McpDiscoveryAdvisor   HIGHEST + 300   ← 二选一，均使用 ResilientToolCallingManager
+PreflightCompactionAdvisor                  HIGHEST + 999   ← 工具循环内，先压缩再注入历史
+SessionMemoryAdvisor                        HIGHEST + 1000  ← before() 追加 user + 注入活跃视图；after() 落盘 assistant
+SessionIdStreamGuardAdvisor                 HIGHEST + 1001  ← 补一条携 context 的空 assistant，修 OpenAI 空流
 ChatModelStreamAdvisor          LOWEST
   └ InterjectingChatModel
      └ VisionMaterializingChatModel
@@ -432,6 +432,13 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 - `systemPromptTokens`：装配期一次性估算（把模板 param 填成与 `defaultSystem` 同源的文本再 estimate）。
 - 缓存命中率：`usageAccumulator.snapshot()`，`promptTokens == 0` 返回 **null**（UI 整行不打印）。
 
+`ContextUsage.report()` 另读两组工具数据，不写入 `ContextStats`，不改变状态栏或压缩阈值：
+
+- **当前配置**：`CodingAgent.toolCosts()` 按常驻工具和按需加载工具池分组，后者始终列全部候选。`searchStatus()` 是主子任务共享的最近检索状态，不是上一主回合的记录。
+- **上一主回合**：`toolContext` 携带独立的 `ToolTurn`。搜索和目标执行通过权限与 `PreToolUse` 后才计数；发现取原始搜索 JSON 返回名与候选池的交集，加载取实际交给主 `ChatModel` 的定义，目标调用失败也算尝试。搜索与执行分别计次，工具个数按注册名跨请求去重，未加载 = 池大小 − 已加载个数。`Summary.calls()` 是按首次调用顺序复制的只读快照，异常数只统计目标回调抛出的运行时异常；分词失败不隐藏计数。
+- **请求口径**：按主模型逻辑请求计，不含 L1 重发。峰值取单次加载的候选定义估算量最大值；累计差额为逐请求求和的 `全池 − 当次加载 − 搜索入口`，可为负。只估名称、说明和 schema，不评估额外轮次和消息成本，不是账单。
+- **发布**：正常结束、报错或取消时发布不可变的 `ToolTurn.Summary`，进行中仍读上一份。空池不沿用旧统计；切会话清空，迟到回调不能覆盖新值。统计不落盘，计量失败只提示不可用，不阻断执行。
+
 **三笔账刻意分开**：`estimatedTokens` 只含会话存储文本；`visionTokens` 不含（图片从不进存储）；
 `systemPromptTokens` 也不含（烘焙在 ChatClient）。合并会让「压缩阈值为什么没触发」无法解释。
 
@@ -598,7 +605,7 @@ sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionR
 **尾部 6 个下标是硬编码相对偏移**，加工具漏改下标不会编译失败，只会让某个工具静默变 null
 （`ToolRegistryCompletenessTest` 双向比对 + `AgentSessionRecallToolTest` 主/子 agent 工具集断言兜底）。
 
-**MCP 工具刻意不进 `defaultTools`**：主 agent 每回合 `.tools(mcpRegistry.activeTools())` 快照注入，
+**主 agent 的 MCP 工具不进 `defaultTools`**：`CodingAgent.submit` 每次订阅取 `mcpRegistry.toolsForDispatch(...)` 授权快照，非空才用 `.tools(...)` 注入；含延迟候选时挂 `McpDiscoveryAdvisor`。
 子 agent 经 `SubagentRunner.effectiveTools` 拼接。子 agent 拿到的 `decoratedList` **不含**
 记忆工具与上表标「仅主 agent」的 6 个，因此不能递归 fan-out。
 
@@ -850,12 +857,29 @@ macOS firmlink 使 `toRealPath()` 实测不收敛、`~` 刻意不展开、别人
 MCP 工具在 `ToolRegistry` 里**永远是 UNKNOWN**，判定目标是整串入参 → 模式默认落兜底 ASK
 （PLAN 下 DENY），建议规则只给 `工具名(*)`。
 
+#### 从派发快照到实际请求
+
+以浏览器服务 `deferred`、文档服务 `direct` 为例，以下只列 `tools` 变化，不是会话消息正文：
+
+```text
+首包       内置 + 文档工具 + toolSearchTool
+搜索响应   ["mcp__chrome_devtools__take_screenshot"]
+下一包     内置 + 文档工具 + toolSearchTool + mcp__chrome_devtools__take_screenshot
+新用户回合 内置 + 文档工具 + toolSearchTool（按当前配置重新取快照）
+```
+
+1. `McpRegistry.toolGroups()` 只复制启用、非隐藏且已有工具的服务。`authorizedGroups()` 排除无条件拒绝项，`toolsForDispatch` 再按子任务授权过滤；`Deferred` 只是派发快照，不是可调用的搜索工具。没有候选就不挂发现 Advisor。
+2. `McpDiscoveryAdvisor` 扩展官方 `ToolSearchToolCallingAdvisor`。初始化只给父类延迟候选，常驻回调留在请求上下文；每轮由父类解析搜索引用、选择当前回调，再补回常驻项。同批猜名不能提前执行。非 JSON 的搜索拒绝或错误文本只从引用解析视图剔除，模型仍收到原始调用 ID 和错误。
+3. `Names` 保留完整注册名，向 Lucene 提供分词后的操作和服务名。完整注册名直达，完整服务名限定来源，短名优先；非精确搜索按配置使用 Lucene、官方 `VectorToolIndex` 或两榜 RRF 融合，最多返回五个名称。`SemanticSearch.Scope` 首次需要时才建 `SimpleVectorStore`；`ToolEmbeddingModel` 按批请求，只缓存文本向量，不缓存授权决定。
+4. 主回合复用注册表上的 Advisor，按会话隔离索引；子任务 `newDispatch()` 使用新 Advisor 与独立作用域，在 `finally` 关闭。主子共享向量客户端、计算缓存及最近状态。索引复用不代表模型已看到上次命中的工具。搜索入口对模型名为 `toolSearchTool`，对本地权限和 Hooks 名为 `ToolSearch`；目标回调沿用原装饰链。
+5. `CodingAgent.toolCosts()` 单列当前配置的定义成本；`searchStatus()` 只读最近状态。`/context` 的候选估算不并入状态栏占比或压缩阈值。配置与数据传输边界见 [MCP 指南](guide/mcp.md)，可复跑对照见[路线图](../ROADMAP.md)。
+
 ### 10.2 启动与 reload 共用的后台并行连接
 
 `connectInBackground(条目集合)`：`min(n,8)` daemon 线程池、`runAsync` **刻意不 join**、立即返回
 （启动入口 `connectEnabledInParallel` 与 reload 都调它，连接池收进 `connectPools` 列表——
 reload 与启动重叠时 close 能一并 shutdownNow）。可以不等的依据是主 agent 每回合重新快照
-`activeTools()`；而等它连完的代价是实测的（一个远程 server 5~8 秒，那几秒屏幕是空的）。
+`toolsForDispatch(...)`；而等它连完的代价是实测的（一个远程 server 5~8 秒，那几秒屏幕是空的）。
 
 `publishStartupResult` 是唯一发布点，**丢弃检查都在 `synchronized(this)` 内**，分两层：
 普适两道（`writebackOrphaned`：`closed` 为真 → 当场 `closeQuietly` 不写回，不查就是漏孤儿
@@ -983,8 +1007,7 @@ delegate 的技能表里也没有它（模型侧零残留，上下文随之下�
 内置四个的工具约束：`general-purpose` deny `AskUserQuestionTool, TodoWrite`（前者无问询，后者内容被 UI 丢弃）；
 `explore` / `plan` allow `Read, Grep, Glob`；`bash` allow `Bash, BashOutput, KillShell`。
 
-**工具集隔离**：`effectiveTools(spec)` = `decoratedList` + `mcpRegistry.activeTools()`（每次委派现取，
-`/mcp` 启停下一次委派即生效）→ `filterTools`（allow 为空视为全部，再 deny 剔除，**按注册名精确匹配**）。
+**工具集隔离**：`effectiveTools(spec)` 合并内置工具与 `mcpRegistry.toolsForDispatch(...)`，再执行 `filterTools`。每次派发重取快照；先按注册名应用 allow/deny，再构造延迟候选，不能只过滤搜索入口。非空 allow 点名的工具直接提供，`hidden` 和 deny 优先。详见[从派发快照到实际请求](#从派发快照到实际请求)。
 
 **系统提示**每次派发现拼：`spec.systemPrompt()` + `AGENTS.md` 项目指令 +
 `PermissionModePrompt.forSubagent(modeSupplier.get())`（仅 PLAN 非空）+ 恒定 `ARTIFACT_GUIDANCE`。

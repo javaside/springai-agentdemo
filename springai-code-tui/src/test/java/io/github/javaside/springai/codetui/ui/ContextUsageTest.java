@@ -1,6 +1,8 @@
 package io.github.javaside.springai.codetui.ui;
 
 import io.github.javaside.springai.codetui.agent.session.ContextStats;
+import io.github.javaside.springai.codetui.agent.session.ToolCost;
+import io.github.javaside.springai.codetui.agent.session.ToolTurn;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -19,6 +21,85 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 缓存刷新容错。全程无 tamboui 类型（本类是零 UI 依赖的接缝）。
  */
 class ContextUsageTest {
+    @Test void searchStatusReportsFallbackWithoutAConversation() {
+        var sink = new RecordingSink();
+        var usage = new ContextUsage(ContextStats::empty, sink, List::of, () -> "hybrid → 降级 lucene：HTTP 503");
+        usage.report();
+        assertTrue(sink.lines.contains("  工具检索：hybrid → 降级 lucene：HTTP 503"));
+    }
+    @Test
+    void definitionsOnlyOnExplicitReportEvenBeforeFirstMessage() {
+        var calls = new AtomicInteger();
+        var sink = new RecordingSink();
+        var usage = new ContextUsage(ContextStats::empty, sink, () -> {
+            calls.incrementAndGet();
+            return List.of(new ToolCost("内置", 5, 222), new ToolCost("MCP demo", 2, 123, true),
+                    new ToolCost("toolSearchTool", 1, 37));
+        });
+        usage.refresh();
+        usage.suffix();
+        assertEquals(0, calls.get());
+        usage.report();
+        assertEquals(1, calls.get());
+        assertEquals(List.of(
+                "  工具定义（当前配置估算，非上次请求实付，不计入上下文占用）：",
+                "  常驻工具",
+                "    内置：5 个 · 222 token",
+                "    toolSearchTool：1 个 · 37 token",
+                "  按需加载工具池（全部候选，非已加载量）",
+                "    MCP demo：2 个 · 123 token"), sink.lines.subList(2, sink.lines.size()));
+    }
+
+    @Test
+    void previousTurnReportsDistinctCountsAndNegativeSavingsAsExtraTokens() {
+        var sink = new RecordingSink();
+        var turn = new ToolTurn.Summary("完成", 7, 9, 2, 5, 3,
+                java.util.Map.of("mcp__demo__open", new ToolTurn.Calls(2, 1)), 123, 700, 742, true);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
+        assertEquals(List.of(
+                "  上一回合 · 主 Agent 按需工具（完成，7 次模型请求）",
+                "    工具池 9 个 · 搜索 2 次 · 命中 5 个",
+                "    已加载 3 个 · 未加载 6 个 · 已调用 1 个（共 2 次）",
+                "      mcp__demo__open：2 次（异常 1 次）",
+                "    工具定义成本（估算，非账单）",
+                "      全量加载累计：700 token",
+                "      按需加载累计：742 token（含搜索入口）",
+                "      累计多发：42 token（增加 6.0%）",
+                "      单次加载峰值：123 token（不含搜索入口）"),
+                sink.lines.subList(2, sink.lines.size()));
+    }
+
+    @Test void savingsUseCumulativeBaselineAndSkipZeroDenominator() {
+        var sink = new RecordingSink();
+        var turn = new ToolTurn.Summary("完成", 6, 47, 2, 6, 6,
+                java.util.Map.of("exec", new ToolTurn.Calls(2, 0), "other", new ToolTurn.Calls(1, 0)), 503, 62000, 2427, true);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
+        assertTrue(sink.lines.contains("      累计少发：59,573 token（节省 96.1%）"));
+        sink.lines.clear();
+        var empty = new ToolTurn.Summary("取消", 0, 47, 0, 0, 0, java.util.Map.of(), 0, 0, 0, true);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> empty).report();
+        assertTrue(sink.lines.contains("      累计差额：0 token"));
+        assertFalse(sink.lines.toString().contains("%"));
+    }
+
+    @Test
+    void unavailableTurnEstimateIsNotMistakenForAnEmptyPoolOrZeroSavings() {
+        var sink = new RecordingSink();
+        var turn = new ToolTurn.Summary("取消", 2, 1, 1, 1, 1, java.util.Map.of(), 0, 0, 0, false);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
+        assertTrue(sink.lines.contains("    工具池 1 个 · 搜索 1 次 · 命中 1 个"));
+        assertTrue(sink.lines.contains("    工具定义成本估算不可用"));
+        assertFalse(sink.lines.toString().contains("累计差额"));
+    }
+
+    @Test
+    void estimationFailureDoesNotHideUsageOrLeakExceptionText() {
+        var sink = new RecordingSink();
+        new ContextUsage(ContextUsageTest::full, sink, () -> { throw new IllegalStateException("private"); }).report();
+        assertTrue(sink.lines.stream().anyMatch(line -> line.contains("上下文占用：")));
+        assertTrue(sink.lines.contains("  工具定义：当前估算不可用"));
+        assertFalse(sink.lines.toString().contains("private"));
+    }
 
     /** 收集 sink 输出的每一行。 */
     private static final class RecordingSink implements Consumer<String> {
