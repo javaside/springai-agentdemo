@@ -2,23 +2,12 @@
 
 基于 Spring AI 2.0 和 [TamboUI](https://github.com/tamboui/tamboui) 的命令行编码智能体。它可以在终端中读写代码、运行命令、调用子 agent，并支持 DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI、Google Gemini 和 OpenCode Go。
 
-## Agent 预设（开发分支）
+## 两份使用指南（开发分支）
 
-输入 `/preset` 选择极简 `minimal`、开发 `dev`（默认）或所有 `all`。`/preset minimal` 保存选择并在下一回合生效；`code-tui --preset all` 仅覆盖本次启动。`/tools` 查看加载原因，`/context` 查看成本。开发预设常驻内置工具。未设置工具配置且从未选择预设时，沿用旧版 MCP 直接加载；显式选择开发预设后，未指定策略的 MCP 默认按需；迁移时需要直接加载的服务请明确配置 `exposure: direct`，见 [MCP 指南](docs/guide/mcp.md)。
-
-创建 `~/.codetui/presets/teacher.md`，输入 `/reload`，再输入 `/preset teacher`：
-
-```markdown
----
-id: teacher
-name: 编程导师
-extends: dev
-memory: {enabled: false, recall: false}
----
-先解释原理，再给最小可运行示例，最后给一道练习题。
-```
-
-项目级定义放在 `.codetui/presets/`，需要先预览并确认。关闭记忆不删除旧数据或已经进入对话的内容。工具选择不能替代权限审批。字段与覆盖规则见[预设设计](../docs/superpowers/specs/2026-12-29-agent-presets-design.md)。
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 选择助手的工作方式，或创建自己的角色 | [Agent 预设](docs/guide/agent-presets.md)：`/preset` 切换极简、开发、所有；含编程导师、Java 开发和代码审查示例 |
+| 减少每次请求携带的工具定义 | [工具搜索](docs/guide/tool-search.md)：用 `/tools` 看加载原因，用 `/context` 比较成本；不需要 MCP 也能试用 |
 
 ## 快速开始（下载发布包）
 
@@ -160,16 +149,15 @@ DeepSeek 现役内置模型为 `deepseek-flash`（快 · 便宜 · 支持图片�
 
 在 `.codetui/mcp.json` 或 `~/.codetui/mcp.json` 中，给工具较多的服务加上 `"exposure": "deferred"`。空闲时执行 `/reload`，等 `/mcp` 显示已连接，再用 `/context` 检查「常驻工具」里的 `toolSearchTool` 和「按需加载工具池」里的全部候选。回合结束后再看「上一回合 · 主 Agent 按需工具」，确认哪些阶段发生了：搜索命中不等于已加载，加载也不等于实际调用。
 
-默认用 Spring AI 官方工具发现和本地 Lucene，无需向量模型。模型先搜索，下一次请求才带上命中工具的完整定义。常用服务可保持 `direct`（默认），不想提供给模型的服务可设为 `hidden`。隐藏不会停止服务进程。
-
-如需语义匹配，可显式选择 `vector` 或 `hybrid`。这会把获准的候选名称、描述和搜索词发送给指定的 Embedding 服务。配置示例、故障降级和隐私边界见 [MCP 指南](docs/guide/mcp.md)，本地评测见 [路线图](ROADMAP.md)。
+常用服务可显式设为 `direct`，不希望提供给模型的服务可设为 `hidden`。隐藏不会停止服务进程。详见 [MCP 服务配置](docs/guide/mcp.md#按需发现工具) 和 [工具搜索的检索方式与数据边界](docs/guide/tool-search.md#选择检索方式)。
 
 ## 常用操作
 
 - `/model`：切换模型；在列表按 `→` 进入当前高亮模型的思考设置（模式开关 + provider 原生强度/token 预算），按模型独立记忆。
-- `/context`：查看上下文构成、模型缓存命中率、检索状态，以及[当前配置估算与上一主回合统计](docs/guide/mcp.md#如何读懂工具统计)。工具定义的少发或多发量是估算，不是账单。`/compact` 压缩会话历史。
-- `/skills`、`/skill`：管理技能（Enter 启用/禁用，禁用的技能模型不可见）、为本条消息指定技能；`/reload`：重扫技能目录并重载 MCP 配置（改动即时生效，无需重启）。
-- `/mcp`：查看工具检索策略或降级原因，Enter 启停服务，`r` 重载 `mcp.json`。修改 `config.env` 需重启。
+- `/preset <id>`：空闲时保存选择，下一回合生效。只试用一次可用 `bin/code-tui --preset minimal`。
+- `/tools`：查看工具加载状态和规则来源。`/context`：查看上下文构成、缓存命中率和[工具成本统计](docs/guide/tool-search.md#如何读懂工具统计)。`/compact` 压缩历史。
+- `/skills`、`/skill`：管理技能、为本条消息指定技能。`/reload`：空闲时重载预设、技能、子 Agent 和 MCP 配置。
+- `/mcp`：Enter 启停服务，`r` 重载 `mcp.json`。修改 `config.env` 或 `tools.json` 需重启。
 - `/tasks`：查看后台任务。
 - `/goal <条件>`：设定目标循环——agent 跨轮自主推进（每轮结束由独立小模型评估是否达成，未达成则带着结论继续），配轮数 / 无进展 / token 预算三重熔断与两级 Esc（暂停 → 终止，发消息即恢复）；`/goal` 查看状态面板与最近评估轨迹，`/goal stop` 清除；`/goal-pause` / `/goal-resume` / `/goal-stop`，goal 随会话落盘、`-c` 可续。
 - `/continue`：继续执行恢复会话中未完成的计划。
@@ -307,6 +295,8 @@ mvn -pl springai-code-tui -am clean package -Pdist
 | [background-agent.md](docs/guide/background-agent.md) | 后台子 agent、结果回收、面板和权限矩阵 |
 | [subagent.md](docs/guide/subagent.md) | 子 agent 实现原理：三种执行模式、指定模型、结果回收与取消语义、自定义子 agent（六层目录 + 热重载） |
 | [vision.md](docs/guide/vision.md) | 视觉输入、模型支持、限制和图片处理 |
+| [agent-presets.md](docs/guide/agent-presets.md) | 选择和自定义 Agent 预设、继承规则、项目确认 |
+| [tool-search.md](docs/guide/tool-search.md) | 工具按需加载、检索方式、权限优先级和成本统计 |
 | [mcp.md](docs/guide/mcp.md) | MCP 的 stdio / Streamable HTTP 配置和运行期管理 |
 | [skills.md](docs/guide/skills.md) | 技能目录、`SKILL.md` 格式和热加载 |
 | [interjection.md](docs/guide/interjection.md) | 回合中插话的用法和消息位置 |
