@@ -637,7 +637,7 @@ public final class CodingAgent implements SubmitHandler {
         try {
             presetTurn = capturePreset();
             if (presetTurn != null && skillName != null && (!presetTurn.preset().skills().permits(skillName)
-                    || !presetTurn.preset().allows("Skill"))) throw new IllegalStateException("当前预设未启用该技能");
+                    || !presetTurn.hasSkillTool())) throw new IllegalStateException("当前预设未启用该技能");
         } catch (RuntimeException invalid) {
             listener.onError(turnId, invalid);
             return reactor.core.Disposables.disposed();
@@ -1111,8 +1111,8 @@ public final class CodingAgent implements SubmitHandler {
         var all = reloadableSkill != null ? reloadableSkill.skills() : skills;
         if (presets() == null) return all;
         try {
-            var preset = presets().current();
-            return preset.allows("Skill") ? all.stream().filter(s -> preset.skills().permits(s.name())).toList() : List.of();
+            var turn = capturePreset();
+            return turn.hasSkillTool() ? all.stream().filter(s -> turn.preset().skills().permits(s.name())).toList() : List.of();
         } catch (IllegalStateException | IllegalArgumentException invalid) { return List.of(); }
     }
 

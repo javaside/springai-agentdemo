@@ -7,6 +7,24 @@ import org.springframework.ai.tool.toolsearch.ToolSearchRequest;
 import static org.junit.jupiter.api.Assertions.*;
 
 class McpDiscoveryAdvisorTest {
+    @Test void removedDuringSearchIsNotDeclared(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var m = new OfficialDiscoveryTest.Script();
+        var file = java.nio.file.Files.writeString(root.resolve("mcp.json"),
+                "{\"mcpServers\":{\"demo\":{\"command\":\"echo\",\"enabled\":false,\"exposure\":\"deferred\"}}}");
+        var listener = new io.github.javaside.springai.codetui.ui.ConversationState();
+        var registry = McpRegistry.initForTest(root,listener,McpConfigLoader.loadAll(null,file));
+        registry.addConnectedForTest("demo",List.of(m.target));
+        var dispatch = new io.github.javaside.springai.codetui.agent.discovery.ToolDispatch(root,registry,registry.permissionEngine(),listener,null);
+        try (var advisor = dispatch.advisor()) {
+            var callbacks = dispatch.callbacks(dispatch.resolve(List.of(m.read),n -> true,false));
+            registry.reload(List.of());
+            m.ask(new org.springframework.ai.chat.messages.AssistantMessage.ToolCall("s","function","toolSearchTool",
+                    "{\"query\":\"" + OfficialDiscoveryTest.TARGET + "\"}"));
+            org.springframework.ai.chat.client.ChatClient.builder(m).defaultAdvisors(advisor).build().prompt()
+                    .user("test").tools(callbacks.toArray()).advisors(a -> a.param(McpDiscoveryAdvisor.SCOPE,"removed")).call().content();
+            assertFalse(m.names(1).contains(OfficialDiscoveryTest.TARGET));
+        } finally { registry.close(); }
+    }
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void productionRecoversMixedBatchWithoutIndexingDirectTools(boolean stream) {

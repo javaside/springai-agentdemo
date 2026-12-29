@@ -6,6 +6,13 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PresetRegistryTest {
+    @Test void invalidProjectCannotBlockStartup(@TempDir Path dir) throws Exception {
+        var project = dir.resolve("repo");
+        Files.writeString(Files.createDirectories(project.resolve(".codetui/presets")).resolve("bad.md"), "oops");
+        var registry = assertDoesNotThrow(() -> new PresetRegistry(dir, project));
+        assertEquals("dev", registry.current().id());
+        assertThrows(IllegalArgumentException.class, registry::reload);
+    }
     @Test void selectionBoundToProjectAndContents(@TempDir Path dir) throws Exception {
         var home = dir.resolve("home");
         var root = dir.resolve("one");

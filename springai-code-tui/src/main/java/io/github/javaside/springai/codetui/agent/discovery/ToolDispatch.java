@@ -44,6 +44,7 @@ public final class ToolDispatch {
         return resolve(tools, allowed, named, defaults);
     }
     public Plan resolve(List<ToolCallback> tools, Predicate<String> allowed, boolean named, Preferences preferences) {
+        if (preferences.sources().isEmpty() && preferences.named().isEmpty()) preferences = defaults;
         var entries = new ArrayList<Entry>();
         for (var tool : tools) entries.add(new Entry(tool, Origin.BUILTIN, "", Mode.AUTO));
         if (mcp != null) for (var group : mcp.toolGroups()) {
@@ -103,7 +104,10 @@ public final class ToolDispatch {
             for (var entry : plan.candidates()) owners.put(entry.name(), entry.owner());
             try (var definition = advisor()) {
                 result.add(definition.deferred(plan.candidates().stream().map(this::guarded).toList(), owners,
-                        raw -> new PermissionCallback(new ToolEventCallback(raw, listener, null, hooks), engine, listener)));
+                        raw -> new PermissionCallback(new ToolEventCallback(raw, listener, null, hooks), engine, listener),
+                        name -> plan.candidates().stream().anyMatch(e -> e.name().equals(name) && current(e))
+                                && engine.effectiveRules().stream().noneMatch(r -> r.behavior() == PermissionBehavior.DENY
+                                && r.pattern() == null && r.matches(name, "", false, root))));
             }
         }
         return List.copyOf(result);

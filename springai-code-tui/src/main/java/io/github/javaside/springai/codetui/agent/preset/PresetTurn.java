@@ -27,6 +27,10 @@ public record PresetTurn(AgentPreset preset, ToolPlanner.Plan plan) {
             }
         };
     }
+    public boolean hasSkillTool() {
+        return java.util.stream.Stream.concat(plan.direct().stream(), plan.candidates().stream())
+                .anyMatch(entry -> entry.name().equals("Skill"));
+    }
     public String template(String source) {
         Set<String> available = new HashSet<>();
         plan.direct().forEach(e -> available.add(e.name()));

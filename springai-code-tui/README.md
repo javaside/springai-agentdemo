@@ -4,7 +4,7 @@
 
 ## Agent 预设（开发分支）
 
-输入 `/preset` 选择极简 `minimal`、开发 `dev`（默认）或所有 `all`。`/preset minimal` 保存选择并在下一回合生效；`code-tui --preset all` 仅覆盖本次启动。`/tools` 查看加载原因，`/context` 查看成本。开发预设常驻内置工具，未指定策略的 MCP 默认按需；迁移时需要直接加载的服务请明确配置 `exposure: direct`，见 [MCP 指南](docs/guide/mcp.md)。
+输入 `/preset` 选择极简 `minimal`、开发 `dev`（默认）或所有 `all`。`/preset minimal` 保存选择并在下一回合生效；`code-tui --preset all` 仅覆盖本次启动。`/tools` 查看加载原因，`/context` 查看成本。开发预设常驻内置工具。未设置工具配置且从未选择预设时，沿用旧版 MCP 直接加载；显式选择开发预设后，未指定策略的 MCP 默认按需；迁移时需要直接加载的服务请明确配置 `exposure: direct`，见 [MCP 指南](docs/guide/mcp.md)。
 
 创建 `~/.codetui/presets/teacher.md`，输入 `/reload`，再输入 `/preset teacher`：
 

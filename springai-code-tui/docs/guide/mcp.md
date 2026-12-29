@@ -66,7 +66,7 @@ CODETUI_EMBEDDING_FALLBACK=lucene
 
 ### 按需发现工具
 
-每个 stdio 或 HTTP 服务可选 `exposure`。没有用户工具配置时保留旧版省略即直接加载的行为。试用通用搜索可创建 `~/.codetui/tools.json`，重启后用 `/tools` 查规则、`/context` 查成本：
+每个 stdio 或 HTTP 服务可选 `exposure`。未显式选择预设且没有用户工具配置时保留旧版省略即直接加载的行为。显式选择预设后，省略项跟随预设。试用通用搜索可创建 `~/.codetui/tools.json`，重启后用 `/tools` 查规则、`/context` 查成本：
 
 ```json
 {"toolSearch":{"enabled":true,"strategy":"lucene","maxResults":5},"tools":{"Grep":"deferred"}}

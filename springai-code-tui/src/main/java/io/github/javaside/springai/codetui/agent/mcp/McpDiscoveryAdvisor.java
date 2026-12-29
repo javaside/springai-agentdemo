@@ -33,7 +33,8 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
     public static final String POLICY_NAME = "ToolSearch";
     /** 仅在装配与官方初始化之间传递本轮授权清单。它不是可执行的搜索器。 */
     record Deferred(List<ToolCallback> candidates, Map<String, String> owners,
-                    UnaryOperator<ToolCallback> gate, ToolDefinition definition) implements ToolCallback {
+                    UnaryOperator<ToolCallback> gate, ToolDefinition definition,
+                    java.util.function.Predicate<String> valid) implements ToolCallback {
         Deferred { candidates = List.copyOf(candidates); owners = Map.copyOf(owners); }
         public ToolDefinition getToolDefinition() { return definition; }
         public String call(String input) { throw new IllegalStateException("延迟工具必须经官方 Advisor 解析"); }
@@ -42,7 +43,11 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
         return deferred(tools, Map.of(), gate);
     }
     public Deferred deferred(List<ToolCallback> tools, Map<String, String> owners, UnaryOperator<ToolCallback> gate) {
-        return new Deferred(tools, owners, gate, searchDefinition);
+        return new Deferred(tools, owners, gate, searchDefinition, name -> true);
+    }
+    public ToolCallback deferred(List<ToolCallback> tools, Map<String,String> owners, UnaryOperator<ToolCallback> gate,
+                                 java.util.function.Predicate<String> valid) {
+        return new Deferred(tools, owners, gate, searchDefinition, valid);
     }
     public static boolean required(List<ToolCallback> tools) { return tools.stream().anyMatch(Deferred.class::isInstance); }
     private record Snapshot(List<ToolCallback> direct, Deferred search) { }
@@ -56,7 +61,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
                 + "Call a discovered tool by its full name in the next request.", true, index.maxResults, true,
                 SCOPE, new LruEvictionStrategy(32));
         this.index = index;
-        this.searchDefinition = MethodToolCallbackProvider.builder().toolObjects(new ToolSearchTool(index, LIMIT))
+        this.searchDefinition = MethodToolCallbackProvider.builder().toolObjects(new ToolSearchTool(index, index.maxResults))
                 .build().getToolCallbacks()[0].getToolDefinition();
     }
 
@@ -91,6 +96,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
     private ChatClientRequest bindOwners(ChatClientRequest request) {
         // 官方索引指纹只有名称和描述。即便复用旧索引，重载配置后服务边界也可能变化。
         var snapshot = (Snapshot) request.context().get(SNAPSHOT);
+        index.valid = snapshot.search().valid();
         index.bind((String) request.context().get(SCOPE), snapshot.search().owners());
         return request;
     }
@@ -138,7 +144,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
             if ("toolSearchTool".equals(t.getToolDefinition().name())) {
                 var local = new RenamedToolCallback(t, POLICY_NAME, null);
                 callbacks.add(new RenamedToolCallback(snapshot.search().gate().apply(local), "toolSearchTool", null));
-            } else callbacks.add(t);
+            } else if (snapshot.search().valid().test(t.getToolDefinition().name())) callbacks.add(t);
         });
         return selected.mutate().prompt(original.mutate().chatOptions(options.mutate().toolCallbacks(callbacks).build()).build()).build();
     }
@@ -202,7 +208,14 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
             delegate.indexTools(scope, refs.stream().map(Names::document).toList());
             originals.put(scope, new Catalog(List.copyOf(refs), settings.enabled() ? settings.new Scope() : null, Map.of()));
         }
+        private volatile java.util.function.Predicate<String> valid = name -> true;
         public ToolSearchResponse search(ToolSearchRequest request) {
+            var response = rank(request);
+            var active = response.toolReferences().stream().filter(ref -> valid.test(ref.toolName())).toList();
+            return active.size() == response.toolReferences().size() ? response :
+                    new ToolSearchResponse(active, active.size(), null);
+        }
+        private ToolSearchResponse rank(ToolSearchRequest request) {
             String query = Objects.toString(request.query(), "").strip();
             if (!query.startsWith("mcp__")) query = query.replace('_', ' ');
             if (query.isBlank()) return new ToolSearchResponse(List.of(), 0, null);

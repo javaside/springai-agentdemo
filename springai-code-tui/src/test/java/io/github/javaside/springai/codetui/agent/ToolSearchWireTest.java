@@ -128,6 +128,10 @@ class ToolSearchWireTest {
                 agent.presets().select("narrow",false);
                 var disjoint = new SubagentSpec("x", "x", "x", List.of("Write"), List.of(), null, List.of());
                 assertTrue(rt.subagentRunner().effectiveTools(disjoint).isEmpty());
+                agent.presets().select("dev",false);
+                agent.bindBuiltinTools(rt.builtinTools().stream().filter(t -> !t.getToolDefinition().name().equals("Skill")).toList());
+                agent.submit("test", "blocked");
+                assertFalse(listener.errors.isEmpty());
                 return;
             }
             assertTrue(agent.toolCosts().get(2).deferred());
@@ -158,7 +162,9 @@ class ToolSearchWireTest {
             assertFalse(agent.toolStatus().toString().contains("mcp__secret__demo"));
             mcp.addConnectedForTest("demo", List.of(tool(NAME)));
             assertThrows(IllegalStateException.class, () -> stale.call("{}"));
+            var pending = rt.subagentRunner().effectiveTools(open);
             mcp.reload(List.of());
+            assertTrue(McpDiscoveryAdvisor.required(pending));
             assertFalse(agent.toolCosts().stream().anyMatch(c -> c.source().equals(entry)));
             agent.submit("no mcp");
             for (int j = 0; j < 2000 && listener.errors.isEmpty() && listener.completed.isEmpty(); j++) Thread.sleep(10);
@@ -167,6 +173,11 @@ class ToolSearchWireTest {
             assertTrue(requests.get(6).contains("Read"));
             assertFalse(requests.get(6).contains(entry));
             assertFalse(requests.get(6).contains(NAME));
+            var implicit = Files.writeString(root.resolve("implicit.json"), "{\"mcpServers\":{\"legacy\":{\"command\":\"echo\",\"enabled\":false}}}");
+            mcp.reload(McpConfigLoader.loadAll(null, implicit));
+            mcp.addConnectedForTest("legacy", List.of(tool("mcp__legacy__ping")));
+            assertTrue(agent.toolStatus().stream().anyMatch(line -> line.startsWith("常驻") && line.contains("mcp__legacy__ping")));
+            assertFalse(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(open)));
         } finally {
             server.stop(0);
             mcp.close();
