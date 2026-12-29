@@ -44,7 +44,7 @@ class ToolTurnTest {
         turn.started("Read");
         turn.request(List.of(search, a));
         // 每包全量 4+5，入口 14+3；后两包各加载 4。
-        assertEquals(new ToolTurn.Summary("完成", 3, 2, 1, 2, 1, 1, 4, -32, true), turn.snapshot("完成"));
+        assertEquals(new ToolTurn.Summary("完成", 3, 2, 1, 2, 1, 1, 4, 27, 59, true), turn.snapshot("完成"));
     }
     @Test void tokenizationNeverHoldsSnapshotLock() {
         var ref = new java.util.concurrent.atomic.AtomicReference<ToolTurn>();
@@ -91,7 +91,7 @@ class ToolTurnTest {
         agent.submit("test");
         assertTrue(done.await(10, TimeUnit.SECONDS));
         if (listener.failure != null) fail(listener.failure);
-        assertEquals(new ToolTurn.Summary("完成", 2, 1, 0, 0, 0, 0, 0, 4, true), agent.lastToolTurn());
+        assertEquals(new ToolTurn.Summary("完成", 2, 1, 0, 0, 0, 0, 0, 4, 0, true), agent.lastToolTurn());
     }
 
     @Test void switchDiscardsLateCancellationAndClearsPreviousFailure() throws Exception {

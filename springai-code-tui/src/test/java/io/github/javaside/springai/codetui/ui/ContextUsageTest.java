@@ -53,19 +53,35 @@ class ContextUsageTest {
     @Test
     void previousTurnReportsDistinctCountsAndNegativeSavingsAsExtraTokens() {
         var sink = new RecordingSink();
-        var turn = new ToolTurn.Summary("完成", 7, 9, 2, 5, 3, 1, 123, -42, true);
+        var turn = new ToolTurn.Summary("完成", 7, 9, 2, 5, 3, 1, 123, 700, 742, true);
         new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
         assertEquals(List.of(
                 "  上一回合 · 主 Agent 按需工具（完成，7 次模型请求）",
                 "    搜索 2 次 · 发现 5 种 · 已加载 3 种 · 实际调用 1 种 · 未加载 6 种",
-                "    单次加载峰值 123 token · 相比全量累计多发 42 token（估算，已扣搜索入口）"),
+                "    工具定义成本（估算，非账单）",
+                "      全量加载累计：700 token",
+                "      按需加载累计：742 token（含搜索入口）",
+                "      累计多发：42 token（增加 6.0%）",
+                "      单次加载峰值：123 token（不含搜索入口）"),
                 sink.lines.subList(2, sink.lines.size()));
+    }
+
+    @Test void savingsUseCumulativeBaselineAndSkipZeroDenominator() {
+        var sink = new RecordingSink();
+        var turn = new ToolTurn.Summary("完成", 6, 47, 2, 2, 2, 2, 503, 62000, 2427, true);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
+        assertTrue(sink.lines.contains("      累计少发：59,573 token（节省 96.1%）"));
+        sink.lines.clear();
+        var empty = new ToolTurn.Summary("取消", 0, 47, 0, 0, 0, 0, 0, 0, 0, true);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> empty).report();
+        assertTrue(sink.lines.contains("      累计差额：0 token"));
+        assertFalse(sink.lines.toString().contains("%"));
     }
 
     @Test
     void unavailableTurnEstimateIsNotMistakenForAnEmptyPoolOrZeroSavings() {
         var sink = new RecordingSink();
-        var turn = new ToolTurn.Summary("取消", 2, 0, 0, 0, 0, 0, 0, 0, false);
+        var turn = new ToolTurn.Summary("取消", 2, 0, 0, 0, 0, 0, 0, 0, 0, false);
         new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
         assertEquals(List.of("  上一回合 · 主 Agent 按需工具（取消，2 次模型请求）", "    工具统计不可用"),
                 sink.lines.subList(2, sink.lines.size()));

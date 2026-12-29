@@ -14,12 +14,14 @@ public final class ToolTurn {
     public static final String KEY = ToolTurn.class.getName();
     private static final JsonMapper JSON = JsonMapper.builder().build();
     public record Summary(String outcome, int requests, int pool, int searches, int discovered, int loaded,
-                          int called, long peakTokens, long savedTokens, boolean estimated) { }
+                          int called, long peakTokens, long fullTokens, long onDemandTokens, boolean estimated) {
+        public long savedTokens() { return fullTokens - onDemandTokens; }
+    }
 
     private final ToIntFunction<String> estimator;
     private final Set<String> pool = new HashSet<>(), discovered = new HashSet<>(), loaded = new HashSet<>(), called = new HashSet<>();
     private volatile Map<String, Long> costs = Map.of();
-    private long peak, saved;
+    private long peak, full, onDemand;
     private int requests, searches;
     private boolean estimated = true;
 
@@ -76,7 +78,8 @@ public final class ToolTurn {
                 requests++;
                 loaded.addAll(visible);
                 peak = Math.max(peak, current);
-                saved += total - current - entry;
+                full += total;
+                onDemand += current + entry;
             }
         } catch (RuntimeException unavailable) {
             synchronized (this) { requests++; estimated = false; }
@@ -99,6 +102,6 @@ public final class ToolTurn {
 
     public synchronized Summary snapshot(String outcome) {
         return new Summary(outcome, requests, pool.size(), searches, discovered.size(), loaded.size(),
-                called.size(), peak, saved, estimated);
+                called.size(), peak, full, onDemand, estimated);
     }
 }

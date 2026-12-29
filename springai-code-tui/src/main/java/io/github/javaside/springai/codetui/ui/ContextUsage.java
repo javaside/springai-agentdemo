@@ -76,8 +76,15 @@ public final class ContextUsage {
         }
         sink.accept(String.format("    搜索 %,d 次 · 发现 %,d 种 · 已加载 %,d 种 · 实际调用 %,d 种 · 未加载 %,d 种",
                 turn.searches(), turn.discovered(), turn.loaded(), turn.called(), turn.pool() - turn.loaded()));
-        sink.accept(String.format("    单次加载峰值 %,d token · 相比全量累计%s %,d token（估算，已扣搜索入口）",
-                turn.peakTokens(), turn.savedTokens() < 0 ? "多发" : "少发", Math.abs(turn.savedTokens())));
+        sink.accept("    工具定义成本（估算，非账单）");
+        sink.accept(String.format(java.util.Locale.ROOT, "      全量加载累计：%,d token", turn.fullTokens()));
+        sink.accept(String.format(java.util.Locale.ROOT, "      按需加载累计：%,d token（含搜索入口）", turn.onDemandTokens()));
+        long delta = turn.savedTokens();
+        String direction = delta > 0 ? "少发" : delta < 0 ? "多发" : "差额";
+        String ratio = turn.fullTokens() == 0 ? "" : String.format(java.util.Locale.ROOT, "（%s%.1f%%）",
+                delta < 0 ? "增加 " : "节省 ", 100.0 * Math.abs(delta) / turn.fullTokens());
+        sink.accept(String.format(java.util.Locale.ROOT, "      累计%s：%,d token%s", direction, Math.abs(delta), ratio));
+        sink.accept(String.format(java.util.Locale.ROOT, "      单次加载峰值：%,d token（不含搜索入口）", turn.peakTokens()));
     }
 
     private void reportDefinitions() {
