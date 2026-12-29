@@ -158,7 +158,9 @@ public final class CodingAgent implements SubmitHandler {
      * 装配期一次性写入，之后只读——registry 自身的信任态才是运行期可变的那个 volatile。
      */
     private volatile HookRegistry hookRegistry;
-    /** 系统提示词估算 token（装配期快照，每回合固定重发）；contextStats() 分类展示用，单-client 桩路径为 0。 */
+    private AgentTools.PromptInputs promptInputs;
+    void bindPromptInputs(AgentTools.PromptInputs inputs) { this.promptInputs = inputs; }
+    /** 旧装配入口没有动态模板时的估算。 */
     private final long systemPromptTokens;
     private volatile List<ToolCallback> builtinTools = List.of();
 
@@ -723,9 +725,13 @@ public final class CodingAgent implements SubmitHandler {
                             io.github.javaside.springai.codetui.agent.mcp.McpDiscoveryAdvisor.SCOPE, sidSnapshot));
                 }
             }
-            if (presetTurn != null) spec = spec.system(s -> s.text(presetTurn.template(AgentTools.SYSTEM_TEMPLATE))
-                    .param("PRESET_ROLE", presetTurn.preset().instructions())
-                    .param("PRESET_DIRECTORY", System.getProperty("user.dir")));
+            if (presetTurn != null && promptInputs != null) {
+                // 作为单个参数注入，避免角色正文和项目指令中的花括号被二次解释。
+                String rendered = promptInputs.render(presetTurn, modelGrounding, PermissionModePrompt.of(permissionMode()));
+                spec = spec.system(s -> s.text("{TURN_SYSTEM}").param("TURN_SYSTEM", rendered));
+            } else if (presetTurn != null) {
+                spec = spec.system(s -> s.text(AgentTools.systemTemplate(presetTurn)).param("PRESET_ROLE", presetTurn.preset().instructions()));
+            }
             var disposable = owned;
             return spec
                     .options(perRequestOptions.mutate())   // 每次请求按当前所选模型覆盖（mutate 回 native builder，保留 maxTokens 等）
@@ -1708,7 +1714,9 @@ public final class CodingAgent implements SubmitHandler {
                 usage.cacheReadTokens(), usage.billedInputTokens(), usage.cacheHitPercent(),
                 new ContextStats.TokenBreakdown(buckets.systemTokens(), buckets.userTokens(),
                         buckets.assistantTokens(), buckets.toolTokens()),
-                systemPromptTokens);
+                promptInputs == null || presets() == null ? systemPromptTokens : tokenCountEstimator.estimate(
+                        promptInputs.render(capturePreset(), registry == null ? model : registry.activeModelId(),
+                                PermissionModePrompt.of(permissionMode()))));
     }
 
     /**

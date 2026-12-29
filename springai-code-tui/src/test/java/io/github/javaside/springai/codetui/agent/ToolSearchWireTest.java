@@ -134,6 +134,9 @@ class ToolSearchWireTest {
                 }
                 Files.writeString(root.resolve(".codetui/presets/narrow.md"), "---\nid: narrow\nname: 受限\ntools: {include: [Read, Task]}\n---\n");
                 agent.presets().reload();
+                long teacherTokens = agent.contextStats().systemPromptTokens();
+                agent.presets().select("minimal",false);
+                assertTrue(agent.contextStats().systemPromptTokens() < teacherTokens, "极简应去掉 Git、环境详情和完整任务纪律");
                 agent.presets().select("narrow",false);
                 var disjoint = new SubagentSpec("x", "x", "x", List.of("Write"), List.of(), null, List.of());
                 assertTrue(rt.subagentRunner().effectiveTools(disjoint).isEmpty());
