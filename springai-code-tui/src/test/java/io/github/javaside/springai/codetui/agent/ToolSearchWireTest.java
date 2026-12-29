@@ -107,6 +107,7 @@ class ToolSearchWireTest {
             assertTrue(instructions.contains("分批") && instructions.contains("两百行"));
             assertTrue(instructions.contains("conversation_search") && instructions.contains("权限引擎"));
             if (builtin) {
+                assertTrue(agent.toolCosts().stream().anyMatch(c -> c.deferred() && c.source().equals("内置") && c.count() == 1));
                 var child = new SubagentSpec("x", "x", "x", List.of(), List.of(), null, List.of());
                 assertEquals("ok", rt.subagentRunner().run(child, "find", "grep", 1L));
                 assertEquals(5, requests.size());
@@ -140,7 +141,12 @@ class ToolSearchWireTest {
             assertEquals("ok", rt.subagentRunner().run(deny, "no tools", "deny", 2L));
             assertFalse(requests.get(5).contains(entry));
             assertFalse(requests.get(5).contains(NAME));
+            var stale = rt.subagentRunner().effectiveTools(named).get(0);
+            assertFalse(agent.toolStatus().toString().contains("mcp__secret__demo"));
+            mcp.addConnectedForTest("demo", List.of(tool(NAME)));
+            assertThrows(IllegalStateException.class, () -> stale.call("{}"));
             mcp.reload(List.of());
+            assertFalse(agent.toolCosts().stream().anyMatch(c -> c.source().equals(entry)));
             agent.submit("no mcp");
             for (int j = 0; j < 2000 && listener.errors.isEmpty() && listener.completed.isEmpty(); j++) Thread.sleep(10);
             assertTrue(listener.errors.isEmpty());

@@ -171,13 +171,41 @@ public final class CodingAgent implements SubmitHandler {
         if (measuring.compareAndSet(turn, null)) previousTools = turn.snapshot(outcome);
     }
 
+    @Override public List<String> toolStatus() {
+        if (subagentRunner == null || subagentRunner.dispatch() == null) return List.of("未装配工具目录");
+        var dispatch = subagentRunner.dispatch();
+        return dispatch.describe(dispatch.resolve(builtinTools, n -> true, false));
+    }
+
     @Override public String searchStatus() {
+        if (subagentRunner != null && subagentRunner.dispatch() != null) return subagentRunner.dispatch().status();
         return mcpRegistry == null ? "" : mcpRegistry.discovery().status();
     }
 
     @Override
     public List<ToolCost> toolCosts() {
         var rows = new java.util.ArrayList<ToolCost>();
+        if (subagentRunner != null && subagentRunner.dispatch() != null) {
+            var dispatch = subagentRunner.dispatch();
+            var plan = dispatch.resolve(builtinTools, n -> true, false);
+            for (boolean deferred : List.of(false, true)) {
+                var groups = new java.util.LinkedHashMap<String,List<ToolCallback>>();
+                for (var entry : deferred ? plan.candidates() : plan.direct()) {
+                    String key = entry.owner().isEmpty() ? "内置" : "MCP " + entry.owner();
+                    groups.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(entry.callback());
+                }
+                if (deferred && !groups.isEmpty()) {
+                    var callbacks = dispatch.callbacks(plan);
+                    var definition = callbacks.get(callbacks.size() - 1).getToolDefinition();
+                    rows.add(new ToolCost(definition.name(), 1, ToolCost.definitionTokens(definition, tokenCountEstimator::estimate)));
+                }
+                groups.forEach((key, tools) -> {
+                    var cost = ToolCost.estimate(key, tools, tokenCountEstimator::estimate);
+                    rows.add(new ToolCost(key, cost.count(), cost.tokens(), deferred));
+                });
+            }
+            return List.copyOf(rows);
+        }
         rows.add(ToolCost.estimate("内置", builtinTools, tokenCountEstimator::estimate));
         if (mcpRegistry != null) {
             var groups = mcpRegistry.authorizedGroups(false);

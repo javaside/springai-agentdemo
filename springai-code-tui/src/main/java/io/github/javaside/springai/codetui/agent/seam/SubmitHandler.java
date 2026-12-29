@@ -106,6 +106,7 @@ public interface SubmitHandler {
 
     /** 仅取已发布的检索状态，面板渲染不得发起请求。 */
     default String searchStatus() { return ""; }
+    default java.util.List<String> toolStatus() { return java.util.List.of("未装配工具目录"); }
 
     default io.github.javaside.springai.codetui.agent.session.ToolTurn.Summary lastToolTurn() { return null; }
 

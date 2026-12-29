@@ -125,6 +125,16 @@ public final class PermissionCallback implements ToolCallback {
         this.bypassNotifier = bypassNotifier == null ? (t, w) -> { } : bypassNotifier;
     }
 
+    /** 审批等待期间服务可能被重载，因此失效检查必须位于审批之后。 */
+    public PermissionCallback withExecutionGuard(Runnable guard) {
+        ToolCallback guarded = new ToolCallback() {
+            public ToolDefinition getToolDefinition() { return delegate.getToolDefinition(); }
+            public String call(String input) { guard.run(); return delegate.call(input); }
+            public String call(String input, ToolContext context) { guard.run(); return delegate.call(input, context); }
+        };
+        return new PermissionCallback(guarded, engine, asker, recorder, bypassNotifier);
+    }
+
     /** 生产构造：三个接缝都挂到 listener 上。 */
     public PermissionCallback(ToolCallback delegate, PermissionEngine engine, AgentListener listener) {
         this(delegate, engine,

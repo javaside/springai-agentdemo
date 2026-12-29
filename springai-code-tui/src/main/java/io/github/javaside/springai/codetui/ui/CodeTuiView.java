@@ -420,6 +420,7 @@ public final class CodeTuiView extends InlineApp {
             new SlashCommand("/model",   "切换 AI 模型"),
             new SlashCommand("/compact", "压缩会话历史（手动）"),
             new SlashCommand("/clear",   "清空上下文，开新会话"),
+            new SlashCommand("/tools", "查看工具加载状态及规则来源"),
             new SlashCommand("/context", "查看上下文用量（事件数 / token）"),
             // /skill 必须排在 /skills 之前：二者中 /skill 是 /skills 的前缀，补全菜单默认高亮首个匹配；
             // 若 /skills 在前，输入 "/skill" 回车会误选到 /skills（管理面板）而进不了选择器。
@@ -2729,6 +2730,11 @@ public final class CodeTuiView extends InlineApp {
                 return;
             }
             switchToSession(forked.get(), src);
+            return;
+        }
+        if (cmd.equals("/tools")) {
+            clearInput();
+            onSubmit.toolStatus().forEach(state::pushInfo);
             return;
         }
         if (cmd.equals("/context")) {          // 只读快照：任何时刻都可查（含回合进行中），不打断

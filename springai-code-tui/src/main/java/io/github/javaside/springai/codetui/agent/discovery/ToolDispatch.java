@@ -52,17 +52,57 @@ public final class ToolDispatch {
         var denied = engine.effectiveRules().stream().filter(r -> r.behavior() == PermissionBehavior.DENY && r.pattern() == null).toList();
         return plan(entries, new Scope(allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root))), named), settings, preferences);
     }
+    public String status() {
+        return settings.enabled() ? settings.strategy() + "，最多 " + settings.maxResults() + " 项" : "已关闭";
+    }
+    public List<String> describe(Plan plan) {
+        List<String> lines = new ArrayList<>();
+        lines.add("工具检索：" + status());
+        for (var entry : plan.direct()) lines.add("常驻  " + entry.name() + " · " + plan.reasons().get(entry.name()));
+        for (var entry : plan.candidates()) lines.add("按需  " + entry.name() + " · " + plan.reasons().get(entry.name()));
+        for (var entry : plan.excluded()) {
+            String reason = plan.reasons().get(entry.name());
+            if (reason.endsWith("搜索关闭")) lines.add("不可用  " + entry.name() + " · " + reason);
+        }
+        return List.copyOf(lines);
+    }
     public McpDiscoveryAdvisor advisor() {
         return McpDiscoveryAdvisor.create(env, settings.maxResults());
     }
+    private boolean current(Entry entry) {
+        // 同名重连后不能把旧授权转给新实例。
+        return entry.origin() != Origin.MCP || mcp.toolGroups().stream().anyMatch(g ->
+                g.name().equals(entry.owner()) && g.tools().stream().anyMatch(t -> t == entry.callback()));
+    }
+    private ToolCallback guarded(Entry entry) {
+        if (entry.origin() != Origin.MCP) return entry.callback();
+        if (entry.callback() instanceof PermissionCallback permission) {
+            return permission.withExecutionGuard(() -> {
+                if (!current(entry)) throw new IllegalStateException("MCP 工具已失效，请重新发现");
+            });
+        }
+        return new ToolCallback() {
+            private ToolCallback checked() {
+                if (!current(entry)) throw new IllegalStateException("MCP 工具已失效，请重新发现");
+                return entry.callback();
+            }
+            public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+                return entry.callback().getToolDefinition();
+            }
+            public String call(String input) { return checked().call(input); }
+            public String call(String input, org.springframework.ai.chat.model.ToolContext ctx) {
+                return checked().call(input, ctx);
+            }
+        };
+    }
     public List<ToolCallback> callbacks(Plan plan) {
         List<ToolCallback> result = new ArrayList<>();
-        for (var entry : plan.direct()) result.add(entry.callback());
+        for (var entry : plan.direct()) result.add(guarded(entry));
         if (!plan.candidates().isEmpty()) {
             Map<String,String> owners = new HashMap<>();
             for (var entry : plan.candidates()) owners.put(entry.name(), entry.owner());
             try (var definition = advisor()) {
-                result.add(definition.deferred(plan.candidates().stream().map(Entry::callback).toList(), owners,
+                result.add(definition.deferred(plan.candidates().stream().map(this::guarded).toList(), owners,
                         raw -> new PermissionCallback(new ToolEventCallback(raw, listener, null, hooks), engine, listener)));
             }
         }

@@ -66,7 +66,13 @@ CODETUI_EMBEDDING_FALLBACK=lucene
 
 ### 按需发现工具
 
-每个 stdio 或 HTTP 服务可选 `exposure`。以下示例中，文件工具直接提供，浏览器工具按需发现：
+每个 stdio 或 HTTP 服务可选 `exposure`。没有用户工具配置时保留旧版省略即直接加载的行为。试用通用搜索可创建 `~/.codetui/tools.json`，重启后用 `/tools` 查规则、`/context` 查成本：
+
+```json
+{"toolSearch":{"enabled":true,"strategy":"lucene","maxResults":5},"tools":{"Grep":"deferred"}}
+```
+
+启用此配置后，未指定加载方式的 MCP 服务默认按需，需始终直接加载的服务请显式设置 `"exposure":"direct"`。关闭搜索不会把明确要求 `deferred` 的工具直接暴露。以下示例中，文件工具直接提供，浏览器工具按需发现：
 
 - `direct`（省略时默认）：每回合直接提供完整定义。
 - `deferred`：有可搜索的工具时提供 `toolSearchTool`。模型用服务名、工具名或说明中的片段（如 `screenshot`）查找，每次最多命中 5 个，精确工具名优先。下一次模型请求才加入命中定义，仍按原名调用和审批。每次新回合、子任务各自重新发现；白名单点名的获准工具直接提供，deny 优先。

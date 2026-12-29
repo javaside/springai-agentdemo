@@ -52,31 +52,32 @@ class CodeTuiViewSlashMenuTest {
         String screen = ViewScreen.of(v);
         assertEquals(10, menuRowCount(screen), "菜单必须封顶 10 行:\n" + screen);
         assertTrue(screen.contains("❯ /model"), "选中项（首条）应可见:\n" + screen);
-        assertFalse(screen.contains("/exit"), "第 26 条不应进屏（封顶的意义）:\n" + screen);
-        assertTrue(screen.contains("显示 1-10 / 共 26 条命令"), "应注明显示区间:\n" + screen);
+        assertFalse(screen.contains("/exit"), "末条不应进屏:\n" + screen);
+        assertTrue(screen.contains("/tools"));
+        assertTrue(screen.contains("显示 1-10 / 共 27 条命令"), "应注明显示区间:\n" + screen);
     }
 
     @Test
     @DisplayName("选中项移到中部：窗口跟随，被折掉的头几条让位")
     void selectionInMiddle_windowFollows() {
         CodeTuiView v = viewWithSlash(new ConversationState(), "/");
-        for (int i = 0; i < 12; i++) v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));   // sel=12 → /review（/agents 插队后顺移一位）
+        for (int i = 0; i < 12; i++) v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));
         String screen = ViewScreen.of(v);
-        assertTrue(screen.contains("❯ /review"), "第 13 条选中时必须可见:\n" + screen);
+        assertTrue(screen.contains("❯ /init"), "第 13 条选中时必须可见:\n" + screen);
         assertFalse(Pattern.compile("^ +(❯ +)?/model\\b.*", Pattern.MULTILINE)
                         .matcher(screen).find(),
                 "/model 已滑出窗口，不应再画（状态行的 /model 不受影响）:\n" + screen);
-        assertTrue(screen.contains("显示 8-17 / 共 26 条命令"), "区间注记应跟随窗口:\n" + screen);
+        assertTrue(screen.contains("显示 8-17 / 共 27 条命令"), "区间注记应跟随窗口:\n" + screen);
     }
 
     @Test
     @DisplayName("选中项到末尾：窗口钳制在尾部，最后一条可见")
     void selectionAtTail_windowClampedToTail() {
         CodeTuiView v = viewWithSlash(new ConversationState(), "/");
-        for (int i = 0; i < 25; i++) v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));   // sel=25 → /exit（末条；/goal-* 三条 + /goal-status 插在 /tasks 之后，总数 22→26）
+        for (int i = 0; i < 26; i++) v.feedKeyForTest(KeyEvent.ofKey(KeyCode.DOWN));
         String screen = ViewScreen.of(v);
         assertTrue(screen.contains("❯ /exit"), "最后一条选中时必须可见:\n" + screen);
-        assertTrue(screen.contains("显示 17-26 / 共 26 条命令"), "窗口应钳在尾部:\n" + screen);
+        assertTrue(screen.contains("显示 18-27 / 共 27 条命令"), "窗口应钳在尾部:\n" + screen);
     }
 
     @Test
