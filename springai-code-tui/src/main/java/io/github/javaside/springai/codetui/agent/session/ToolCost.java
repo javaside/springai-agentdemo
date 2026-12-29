@@ -5,7 +5,8 @@ import java.util.function.ToIntFunction;
 import org.springframework.ai.tool.ToolCallback;
 
 /** 当前配置的定义文本估算，不包含模型协议封装和调用结果。 */
-public record ToolCost(String source, int count, long tokens) {
+public record ToolCost(String source, int count, long tokens, boolean deferred) {
+    public ToolCost(String source, int count, long tokens) { this(source, count, tokens, false); }
     public static ToolCost estimate(String source, List<ToolCallback> tools, ToIntFunction<String> estimator) {
         long tokens = 0;
         for (ToolCallback tool : tools) {

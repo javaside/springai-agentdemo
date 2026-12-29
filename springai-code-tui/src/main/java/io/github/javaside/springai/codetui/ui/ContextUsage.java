@@ -44,6 +44,14 @@ public final class ContextUsage {
 
     ContextUsage(Supplier<ContextStats> source, Consumer<String> sink, Supplier<List<ToolCost>> costs,
                  Supplier<String> searchStatus) {
+        this(source, sink, costs, searchStatus, () -> null);
+    }
+
+    private final Supplier<io.github.javaside.springai.codetui.agent.session.ToolTurn.Summary> previous;
+
+    ContextUsage(Supplier<ContextStats> source, Consumer<String> sink, Supplier<List<ToolCost>> costs,
+                 Supplier<String> searchStatus, Supplier<io.github.javaside.springai.codetui.agent.session.ToolTurn.Summary> previous) {
+        this.previous = previous;
         this.searchStatus = searchStatus;
         this.costs = costs;
         this.source = source;
@@ -58,6 +66,21 @@ public final class ContextUsage {
         reportSession();
         String strategy = searchStatus.get();
         if (!strategy.isBlank()) sink.accept("  工具检索：" + strategy);
+        reportDefinitions();
+        var turn = previous.get();
+        if (turn == null || turn.pool() == 0 && turn.estimated()) return;
+        sink.accept(String.format("  上一回合 · 主 Agent 按需工具（%s，%,d 次模型请求）", turn.outcome(), turn.requests()));
+        if (!turn.estimated()) {
+            sink.accept("    工具统计不可用");
+            return;
+        }
+        sink.accept(String.format("    搜索 %,d 次 · 发现 %,d 种 · 已加载 %,d 种 · 实际调用 %,d 种 · 未加载 %,d 种",
+                turn.searches(), turn.discovered(), turn.loaded(), turn.called(), turn.pool() - turn.loaded()));
+        sink.accept(String.format("    单次加载峰值 %,d token · 相比全量累计%s %,d token（估算，已扣搜索入口）",
+                turn.peakTokens(), turn.savedTokens() < 0 ? "多发" : "少发", Math.abs(turn.savedTokens())));
+    }
+
+    private void reportDefinitions() {
         List<ToolCost> rows;
         try {
             rows = costs.get();
@@ -68,8 +91,14 @@ public final class ContextUsage {
         }
         if (rows.isEmpty()) return;
         sink.accept("  工具定义（当前配置估算，非上次请求实付，不计入上下文占用）：");
-        for (ToolCost row : rows) {
-            sink.accept(String.format("    %s：%,d 个 · %,d token", row.source(), row.count(), row.tokens()));
+        for (boolean deferred : new boolean[]{false, true}) {
+            boolean first = true;
+            for (ToolCost row : rows) {
+                if (row.deferred() != deferred) continue;
+                if (first) sink.accept(deferred ? "  按需加载工具池（全部候选，非已加载量）" : "  常驻工具");
+                first = false;
+                sink.accept(String.format("    %s：%,d 个 · %,d token", row.source(), row.count(), row.tokens()));
+            }
         }
     }
 

@@ -83,6 +83,14 @@ class ToolSearchWireTest {
                 if (!listener.errors.isEmpty()) throw new AssertionError(listener.errors.get(0)[1]);
                 assertFalse(listener.completed.isEmpty());
                 listener.completed.clear();
+                var stats = agent.lastToolTurn();
+                assertNotNull(stats);
+                assertEquals(i == 0 ? 2 : 1, stats.requests());
+                assertEquals(1, stats.pool());
+                assertEquals(i == 0 ? 1 : 0, stats.searches());
+                assertEquals(i == 0 ? 1 : 0, stats.discovered());
+                assertEquals(i == 0 ? 1 : 0, stats.loaded());
+                assertEquals(0, stats.called());
             }
             assertEquals(3, requests.size());
             String system = systems.get(0);
@@ -92,7 +100,8 @@ class ToolSearchWireTest {
             assertFalse(instructions.contains("回合永远无法完成"));
             assertTrue(instructions.contains("分批") && instructions.contains("两百行"));
             assertTrue(instructions.contains("conversation_search") && instructions.contains("权限引擎"));
-            assertEquals(List.of("内置", entry, "MCP demo（待发现）"),
+            assertTrue(agent.toolCosts().get(2).deferred());
+            assertEquals(List.of("内置", entry, "MCP demo"),
                     agent.toolCosts().stream().map(c -> c.source()).toList());
             for (int i = 0; i < 3; i++) {
                 var names = requests.get(i);

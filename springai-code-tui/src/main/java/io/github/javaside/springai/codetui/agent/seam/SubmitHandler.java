@@ -107,6 +107,8 @@ public interface SubmitHandler {
     /** 仅取已发布的检索状态，面板渲染不得发起请求。 */
     default String searchStatus() { return ""; }
 
+    default io.github.javaside.springai.codetui.agent.session.ToolTurn.Summary lastToolTurn() { return null; }
+
     /** 只在显式 /context 时读取，避免状态栏刷新触发全量定义估算。 */
     default List<io.github.javaside.springai.codetui.agent.session.ToolCost> toolCosts() { return List.of(); }
 

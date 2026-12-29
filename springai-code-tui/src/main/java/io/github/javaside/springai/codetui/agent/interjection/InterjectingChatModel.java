@@ -98,6 +98,7 @@ public final class InterjectingChatModel implements ChatModel {
     }
 
     private Prompt inject(Prompt prompt) {
+        io.github.javaside.springai.codetui.agent.session.ToolTurn.observe(prompt);
         List<Message> messages = prompt.getInstructions();
         Optional<String> interjection = interjections.drainForInjection(lastToolCallId(messages));
         if (interjection.isPresent()) {

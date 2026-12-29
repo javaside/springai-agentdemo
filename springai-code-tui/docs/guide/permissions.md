@@ -63,11 +63,15 @@
 | 类别 | 工具 | 默认 | 自动接受编辑 |
 |---|---|---|---|
 | 只读 | `Read` `Grep` `Glob` `BashOutput` `KillShell` | 放行 | 放行 |
-| 内部（无外部副作用） | `TodoWrite` `Skill` `AskUserQuestionTool` `Task` `ParallelTasks` `Memory*` | 放行 | 放行 |
+| 内部 | `TodoWrite` `Skill` `AskUserQuestionTool` `Task` `ParallelTasks` `Memory*` `ToolSearch` | 放行 | 放行 |
 | 文件写 | `Write` `Edit` | **问** | **工作区内**放行，区外仍问 |
 | 命令 | `Bash` | 每段都在只读白名单内才放行，否则**问** | 额外放行 `mkdir`/`touch`/`mv`/`cp` 单段命令（见下方 ⚠️） |
 | 网络（只读） | `WebFetch` `BochaWebSearch` `ZhipuWebSearch` `DeepSeekWebSearch` `BraveWebSearch` | **问**（所有模式，见下） | **问** |
-| 未登记 | 其余 + **全部 MCP 工具** | **问** | **问** |
+| 未登记 | 其余 + **全部 MCP 目标工具** | **问** | **问** |
+
+**发现不等于授权。** 模型调用的 `toolSearchTool` 在权限规则和 Hooks 里叫 `ToolSearch`。默认允许搜索不等于允许执行；命中后，`mcp__...` 目标仍按自己的完整注册名和实际参数审批。禁止搜索不会禁用 `direct` 或白名单点名直供的工具。要禁止某项操作，应拒绝目标本身。
+
+只有显式选择 [向量或混合检索](mcp.md) 后，搜索才可能把候选工具名、说明和查询发送至指定向量服务。这一步发生在**目标工具执行审批之前**；如果不能外发，请保留默认 Lucene。
 
 > **为什么网络工具在任何模式下都要问一次**：「只读」说的是对远端的影响，而请求本身是**本地发起的外发动作**——提示注入可以靠它把刚读到的内容拼进 URL 带走。首次按域名允许后（`WebFetch(https://docs.spring.io/:*)`）该域名不再询问。
 

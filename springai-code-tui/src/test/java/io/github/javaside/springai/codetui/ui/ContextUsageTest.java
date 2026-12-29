@@ -1,6 +1,8 @@
 package io.github.javaside.springai.codetui.ui;
 
 import io.github.javaside.springai.codetui.agent.session.ContextStats;
+import io.github.javaside.springai.codetui.agent.session.ToolCost;
+import io.github.javaside.springai.codetui.agent.session.ToolTurn;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -31,15 +33,42 @@ class ContextUsageTest {
         var sink = new RecordingSink();
         var usage = new ContextUsage(ContextStats::empty, sink, () -> {
             calls.incrementAndGet();
-            return List.of(new io.github.javaside.springai.codetui.agent.session.ToolCost("MCP demo", 2, 123));
+            return List.of(new ToolCost("内置", 5, 222), new ToolCost("MCP demo", 2, 123, true),
+                    new ToolCost("toolSearchTool", 1, 37));
         });
         usage.refresh();
         usage.suffix();
         assertEquals(0, calls.get());
         usage.report();
         assertEquals(1, calls.get());
-        assertTrue(sink.lines.stream().anyMatch(s -> s.contains("非上次请求实付")));
-        assertTrue(sink.lines.contains("    MCP demo：2 个 · 123 token"));
+        assertEquals(List.of(
+                "  工具定义（当前配置估算，非上次请求实付，不计入上下文占用）：",
+                "  常驻工具",
+                "    内置：5 个 · 222 token",
+                "    toolSearchTool：1 个 · 37 token",
+                "  按需加载工具池（全部候选，非已加载量）",
+                "    MCP demo：2 个 · 123 token"), sink.lines.subList(2, sink.lines.size()));
+    }
+
+    @Test
+    void previousTurnReportsDistinctCountsAndNegativeSavingsAsExtraTokens() {
+        var sink = new RecordingSink();
+        var turn = new ToolTurn.Summary("完成", 7, 9, 2, 5, 3, 1, 123, -42, true);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
+        assertEquals(List.of(
+                "  上一回合 · 主 Agent 按需工具（完成，7 次模型请求）",
+                "    搜索 2 次 · 发现 5 种 · 已加载 3 种 · 实际调用 1 种 · 未加载 6 种",
+                "    单次加载峰值 123 token · 相比全量累计多发 42 token（估算，已扣搜索入口）"),
+                sink.lines.subList(2, sink.lines.size()));
+    }
+
+    @Test
+    void unavailableTurnEstimateIsNotMistakenForAnEmptyPoolOrZeroSavings() {
+        var sink = new RecordingSink();
+        var turn = new ToolTurn.Summary("取消", 2, 0, 0, 0, 0, 0, 0, 0, false);
+        new ContextUsage(ContextStats::empty, sink, List::of, () -> "", () -> turn).report();
+        assertEquals(List.of("  上一回合 · 主 Agent 按需工具（取消，2 次模型请求）", "    工具统计不可用"),
+                sink.lines.subList(2, sink.lines.size()));
     }
 
     @Test

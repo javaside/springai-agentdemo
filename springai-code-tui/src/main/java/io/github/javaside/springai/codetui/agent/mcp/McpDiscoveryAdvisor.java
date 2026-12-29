@@ -85,6 +85,10 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
         var all = options.getToolCallbacks();
         var search = all.stream().filter(Deferred.class::isInstance).map(Deferred.class::cast).findFirst().orElseThrow();
         var direct = all.stream().filter(t -> !(t instanceof Deferred)).toList();
+        if (options.getToolContext() != null && options.getToolContext().get(
+                io.github.javaside.springai.codetui.agent.session.ToolTurn.KEY) instanceof io.github.javaside.springai.codetui.agent.session.ToolTurn turn) {
+            turn.candidates(search.candidates());
+        }
         request.context().put(SNAPSHOT, new Snapshot(direct, search));
         var optional = options.mutate().toolCallbacks(search.candidates()).build();
         return request.mutate().prompt(request.prompt().mutate().chatOptions(optional).build()).build();
