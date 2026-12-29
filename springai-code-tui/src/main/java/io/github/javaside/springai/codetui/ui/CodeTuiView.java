@@ -2503,11 +2503,24 @@ public final class CodeTuiView extends InlineApp {
     }
 
     /** 当前前缀匹配到的命令。 */
+    private io.github.javaside.springai.codetui.agent.preset.PresetRegistry.Definition pendingPreset;
+
     private List<SlashCommand> slashMatches() {
+        if (onSubmit.presets() != null && inputState.text().startsWith("/preset ")) {
+            String prefix = inputState.text().substring(8);
+            return onSubmit.presets().list().stream().filter(d -> d.preset().id().startsWith(prefix))
+                    .sorted(java.util.Comparator.comparing(d -> !d.preset().id().equals(prefix)))
+                    .map(d -> new SlashCommand("/preset " + d.preset().id(),
+                            d.source() + " · " + d.preset().name() + "  " + d.preset().description())).toList();
+        }
         if (!typingSlashToken()) return List.of();
         String t = inputState.text().toLowerCase();
         List<SlashCommand> out = new ArrayList<>();
-        for (SlashCommand c : COMMANDS) if (c.name().startsWith(t)) out.add(c);
+        for (SlashCommand c : COMMANDS) {
+            if (c.name().startsWith(t)) out.add(c);
+            if (c.name().equals("/model") && onSubmit.presets() != null && "/preset".startsWith(t))
+                out.add(new SlashCommand("/preset", "选择 Agent 预设", true));
+        }
         return out;
     }
 
@@ -2732,13 +2745,50 @@ public final class CodeTuiView extends InlineApp {
             switchToSession(forked.get(), src);
             return;
         }
+        if (cmd.equals("/preset") || cmd.startsWith("/preset ")) {
+            clearInput();
+            if (busy()) { state.setNotice("忙碌中，无法切换预设"); return; }
+            var registry = onSubmit.presets();
+            if (registry == null) { state.pushInfo("当前未装配预设"); return; }
+            String id = cmd.substring(7).strip();
+            try {
+                if (id.isEmpty()) {
+                    registry.list().forEach(d -> state.pushInfo(d.source() + " · " + d.preset().id() + " " + d.preset().name()));
+                    return;
+                }
+                if (id.startsWith("--confirm ")) {
+                    if (pendingPreset == null || !pendingPreset.preset().id().equals(id.substring(10))) {
+                        state.pushInfo("请先预览项目预设"); return;
+                    }
+                    registry.confirm(pendingPreset);
+                } else {
+                    var definition = registry.preview(id);
+                    if (definition.project()) {
+                        pendingPreset = definition;
+                        state.pushInfo("项目预设：" + definition.path());
+                        state.pushInfo(definition.preset().toString().replaceAll("\\p{Cntrl}", " "));
+                        state.pushInfo("确认信任并启用：/preset --confirm " + id);
+                        return;
+                    }
+                    registry.select(id, true);
+                }
+                pendingPreset = null;
+                state.pushInfo("已选择「" + registry.current().name() + "」，下一回合生效");
+            } catch (RuntimeException ex) { state.pushInfo("无法切换预设：" + ex.getMessage()); }
+            return;
+        }
         if (cmd.equals("/tools")) {
             clearInput();
-            onSubmit.toolStatus().forEach(state::pushInfo);
+            try { onSubmit.toolStatus().forEach(state::pushInfo); }
+            catch (RuntimeException ex) { state.pushInfo("无法读取工具：" + ex.getMessage()); }
             return;
         }
         if (cmd.equals("/context")) {          // 只读快照：任何时刻都可查（含回合进行中），不打断
             clearInput();
+            if (onSubmit.presets() != null) {
+                try { state.pushInfo("当前预设：" + onSubmit.presets().current().name()); }
+                catch (RuntimeException ex) { state.pushInfo(ex.getMessage()); return; }
+            }
             ctxUsage.report();
             return;
         }
@@ -2759,6 +2809,11 @@ public final class CodeTuiView extends InlineApp {
         }
         if (cmd.equals("/reload")) {                 // 重扫技能目录：运行中新增/删除的 SKILL.md 就此对模型与 /skills 生效
             clearInput();
+            if (onSubmit.presets() != null) {
+                if (busy()) { state.setNotice("忙碌中，无法重载预设"); return; }
+                try { onSubmit.presets().reload(); pendingPreset = null; }
+                catch (RuntimeException ex) { state.pushInfo("预设重载失败：" + ex.getMessage()); return; }
+            }
             reloadSkills();
             return;
         }

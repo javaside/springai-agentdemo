@@ -332,6 +332,8 @@ public class CodeTuiApplication {
             // 这里在 CodingAgent 构造完成后 bind（agent::onL1Retry 是包私有方法，跨包方法引用编译失败，
             // 故必须经 AgentTools.wireL1 在 agent 包内接线——见 wireL1 javadoc）。
             AgentTools.wireL1(runtime, agent);
+            String preset = presetFlagValue(args);
+            if (preset != null) agent.presets().select(preset, false);
             if (tuiMode) {
                 // goal 三件套同一形状的两段式接线（bindGoal 包私有，经 wireGoal 在 agent 包内转接）：
                 // agent 从此把回合错误/完成/清空通知 goal 状态机，并能倒扫会话尾供评估器取素材。
@@ -545,6 +547,19 @@ public class CodeTuiApplication {
             }
         }
         return false;
+    }
+
+    static String presetFlagValue(String[] args) {
+        String selected = null;
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (arg.equals("--")) break;
+            if (!arg.equals("--preset") && !arg.startsWith("--preset=")) continue;
+            if (selected != null) throw new IllegalArgumentException("只能指定一次 --preset");
+            selected = arg.equals("--preset") ? (++i < args.length ? args[i] : "") : arg.substring(9);
+            if (!selected.matches("[a-z][a-z0-9-]*")) throw new IllegalArgumentException("--preset 需要预设 ID");
+        }
+        return selected;
     }
 
     /** 提取 {@code --resume <id>} / {@code --resume=<id>} 的值；未给或下一个参数以 - 开头（视为选项、缺值）返回 null。 */

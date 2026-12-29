@@ -105,6 +105,7 @@ public interface SubmitHandler {
     default ContextStats contextStats() { return ContextStats.empty(); }
 
     /** 仅取已发布的检索状态，面板渲染不得发起请求。 */
+    default io.github.javaside.springai.codetui.agent.preset.PresetRegistry presets() { return null; }
     default String searchStatus() { return ""; }
     default java.util.List<String> toolStatus() { return java.util.List.of("未装配工具目录"); }
 

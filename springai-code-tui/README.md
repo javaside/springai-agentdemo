@@ -2,6 +2,24 @@
 
 基于 Spring AI 2.0 和 [TamboUI](https://github.com/tamboui/tamboui) 的命令行编码智能体。它可以在终端中读写代码、运行命令、调用子 agent，并支持 DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI、Google Gemini 和 OpenCode Go。
 
+## Agent 预设（开发分支）
+
+输入 `/preset` 选择极简 `minimal`、开发 `dev`（默认）或所有 `all`。`/preset minimal` 保存选择并在下一回合生效；`code-tui --preset all` 仅覆盖本次启动。`/tools` 查看加载原因，`/context` 查看成本。开发预设常驻内置工具，未指定策略的 MCP 默认按需；迁移时需要直接加载的服务请明确配置 `exposure: direct`，见 [MCP 指南](docs/guide/mcp.md)。
+
+创建 `~/.codetui/presets/teacher.md`，输入 `/reload`，再输入 `/preset teacher`：
+
+```markdown
+---
+id: teacher
+name: 编程导师
+extends: dev
+memory: {enabled: false, recall: false}
+---
+先解释原理，再给最小可运行示例，最后给一道练习题。
+```
+
+项目级定义放在 `.codetui/presets/`，需要先预览并确认。关闭记忆不删除旧数据或已经进入对话的内容。工具选择不能替代权限审批。字段与覆盖规则见[预设设计](../docs/superpowers/specs/2026-12-29-agent-presets-design.md)。
+
 ## 快速开始（下载发布包）
 
 **前置条件：** JDK 17+，以及至少一家模型服务的 API Key。
