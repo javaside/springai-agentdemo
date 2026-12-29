@@ -18,15 +18,26 @@ public final class PresetRegistry {
     private final Properties saved = new Properties();
     private Path state() { return home.resolve(".codetui/preset-selection.properties"); }
     private String projectKey() { return "project:" + root; }
-    private String identity(Definition d) {
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    private static List<?> selection(AgentPreset.Selection selection) {
+        return List.of(selection.enabled(), selection.include().isPresent(),
+                new TreeSet<>(selection.include().orElse(Set.of())));
+    }
+
+    String identity(Definition d) {
         String id = d.source + ":" + d.preset.id();
         if (d.path == null) return id;
         if (!d.project()) return id + ":" + d.path;
         try {
             var digest = java.security.MessageDigest.getInstance("SHA-256");
-            String data = root + "\0" + d.path + "\0" + d.markdown + "\0" +
-                    System.getProperty("java.version") + "\0" + roots.values().stream().map(AgentPreset::instructions).sorted().toList();
-            return id + ":" + HexFormat.of().formatHex(digest.digest(data.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            // 项目文件不变时，内置父项也可能改变有效能力。排序消除 JVM 间集合迭代顺序差异。
+            var p = d.preset;
+            var data = List.of("preset-v2", root.toString(), d.path.toString(), d.markdown, p.id(), p.name(),
+                    p.description(), p.order(), p.instructions(), p.environment(), p.gitStatus(), p.memory(), p.recall(),
+                    selection(p.skills()), selection(p.subagents()), selection(p.tools()), new TreeSet<>(p.exclude()),
+                    new TreeMap<>(p.preferences().sources()), new TreeMap<>(p.preferences().named()));
+            return id + ":" + HexFormat.of().formatHex(digest.digest(JSON.writeValueAsBytes(data)));
         } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
     public PresetRegistry(Path home, Path root) {

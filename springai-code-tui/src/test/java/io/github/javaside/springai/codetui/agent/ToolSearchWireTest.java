@@ -39,6 +39,9 @@ class ToolSearchWireTest {
         List<List<String>> requests = new CopyOnWriteArrayList<>();
         List<String> systems = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var occupied = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var queued = new java.util.concurrent.CountDownLatch(1);
         server.createContext("/chat/completions", exchange -> {
             var body = mapper.readTree(exchange.getRequestBody().readAllBytes());
             var names = new ArrayList<String>();
@@ -46,6 +49,12 @@ class ToolSearchWireTest {
             if (names.contains("Skill")) systems.add(body.path("messages").get(0).path("content").asString());
             boolean search = requests.isEmpty() || requests.size() == 3;
             if (names.contains("Skill") || requests.size() >= 3) requests.add(names);
+            if (builtin && requests.size() == 7) {
+                occupied.countDown();
+                try { release.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            }
+            if (builtin && requests.size() == 8) queued.countDown();
             String delta = search ? """
                     {"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"%s","arguments":"{\\"query\\":\\"demo\\"}"}}]}
                     """.formatted(entry).replace("demo", builtin ? "Grep" : "demo").strip() : "{\"role\":\"assistant\",\"content\":\"ok\"}";
@@ -128,6 +137,22 @@ class ToolSearchWireTest {
                 agent.presets().select("narrow",false);
                 var disjoint = new SubagentSpec("x", "x", "x", List.of("Write"), List.of(), null, List.of());
                 assertTrue(rt.subagentRunner().effectiveTools(disjoint).isEmpty());
+                assertEquals("ok", rt.subagentRunner().run(disjoint, "empty", "empty", 2L));
+                assertEquals(List.of(), requests.get(5), "父子授权交集为空时不得恢复默认工具");
+                var runner = rt.subagentRunner();
+                runner.shutdownBackground();
+                runner.enableBackground(rt.backgroundRegistry(), 1);
+                try {
+                    runner.runInBackground(child, "occupy", "occupy");
+                    assertTrue(occupied.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    assertTrue(runner.runInBackground(child,"queued", "restricted").contains("task_"));
+                    agent.presets().select("all",false);
+                    release.countDown();
+                    assertTrue(queued.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    assertEquals(List.of("Read"), requests.get(7));
+                    assertEquals("ok", runner.run(child, "new", "new", 3L));
+                    assertTrue(requests.get(8).contains("Write"));
+                } finally { release.countDown(); runner.shutdownBackground(); }
                 agent.presets().select("dev",false);
                 agent.bindBuiltinTools(rt.builtinTools().stream().filter(t -> !t.getToolDefinition().name().equals("Skill")).toList());
                 agent.submit("test", "blocked");
