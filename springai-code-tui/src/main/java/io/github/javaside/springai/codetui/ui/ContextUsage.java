@@ -70,12 +70,20 @@ public final class ContextUsage {
         var turn = previous.get();
         if (turn == null || turn.pool() == 0 && turn.estimated()) return;
         sink.accept(String.format("  上一回合 · 主 Agent 按需工具（%s，%,d 次模型请求）", turn.outcome(), turn.requests()));
+        if (turn.pool() > 0) {
+            sink.accept(String.format("    工具池 %,d 个 · 搜索 %,d 次 · 命中 %,d 个",
+                    turn.pool(), turn.searches(), turn.discovered()));
+            sink.accept(String.format("    已加载 %,d 个 · 未加载 %,d 个 · 已调用 %,d 个（共 %,d 次）",
+                    turn.loaded(), turn.pool() - turn.loaded(), turn.called(), turn.attempts()));
+            turn.calls().forEach((name, count) -> {
+                String errors = count.exceptions() == 0 ? "" : "（异常 " + count.exceptions() + " 次）";
+                sink.accept("      " + name + "：" + count.attempts() + " 次" + errors);
+            });
+        }
         if (!turn.estimated()) {
-            sink.accept("    工具统计不可用");
+            sink.accept("    工具定义成本估算不可用");
             return;
         }
-        sink.accept(String.format("    搜索 %,d 次 · 发现 %,d 种 · 已加载 %,d 种 · 实际调用 %,d 种 · 未加载 %,d 种",
-                turn.searches(), turn.discovered(), turn.loaded(), turn.called(), turn.pool() - turn.loaded()));
         sink.accept("    工具定义成本（估算，非账单）");
         sink.accept(String.format(java.util.Locale.ROOT, "      全量加载累计：%,d token", turn.fullTokens()));
         sink.accept(String.format(java.util.Locale.ROOT, "      按需加载累计：%,d token（含搜索入口）", turn.onDemandTokens()));

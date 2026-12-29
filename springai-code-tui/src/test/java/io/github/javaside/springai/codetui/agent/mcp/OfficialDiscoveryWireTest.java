@@ -81,7 +81,11 @@ class OfficialDiscoveryWireTest {
                     .advisors(mcp.discovery())
                     .advisors(a -> a.param(McpDiscoveryAdvisor.SCOPE, "wire")
                             .param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "wire"));
-            if (scenario == Scenario.BACKGROUND_ASK) request.toolContext(Map.of(ToolEventCallback.BACKGROUND_TASK_ID_KEY, "bg1"));
+            var turn = new io.github.javaside.springai.codetui.agent.session.ToolTurn(String::length);
+            var context = new HashMap<String, Object>();
+            context.put(io.github.javaside.springai.codetui.agent.session.ToolTurn.KEY, turn);
+            if (scenario == Scenario.BACKGROUND_ASK) context.put(ToolEventCallback.BACKGROUND_TASK_ID_KEY, "bg1");
+            request.toolContext(context);
             assertEquals("ok", request.stream().content().collectList().map(parts -> String.join("", parts))
                     .block(Duration.ofSeconds(15)));
             assertEquals(denied ? 2 : 3, bodies.size());
@@ -92,6 +96,9 @@ class OfficialDiscoveryWireTest {
                 assertEquals(i == 0 || denied ? List.of("Read", SEARCH) : List.of("Read", TARGET, SEARCH), names);
             }
             assertEquals(scenario == Scenario.ALLOW ? 1 : 0, count.get());
+            var stats = turn.snapshot("完成");
+            assertEquals(scenario == Scenario.ALLOW ? 1 : 0, stats.attempts());
+            assertEquals(denied ? 0 : 1, stats.searches());
             String searchResult = result(bodies.get(1), "call1");
             if (denied) {
                 assertFalse(searchResult.contains(TARGET));

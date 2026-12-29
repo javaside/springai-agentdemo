@@ -44,7 +44,35 @@ class ToolTurnTest {
         turn.started("Read");
         turn.request(List.of(search, a));
         // 每包全量 4+5，入口 14+3；后两包各加载 4。
-        assertEquals(new ToolTurn.Summary("完成", 3, 2, 1, 2, 1, 1, 4, 27, 59, true), turn.snapshot("完成"));
+        var snapshot = turn.snapshot("完成");
+        assertEquals(new ToolTurn.Summary("完成", 3, 2, 1, 2, 1, java.util.Map.of("a", new ToolTurn.Calls(2, 0)), 4, 27, 59, true), snapshot);
+        turn.started("bb");
+        assertEquals(1, snapshot.called());
+        assertEquals(2, snapshot.attempts());
+        assertEquals(2, turn.snapshot("完成").called());
+        assertEquals(3, turn.snapshot("完成").attempts());
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.calls().clear());
+    }
+    @Test void failedAttemptAndRetryDoNotCountChildCalls() {
+        var turn = new ToolTurn(String::length);
+        var callback = new ToolCallback() {
+            boolean first = true;
+            public ToolDefinition getToolDefinition() { return tool("demo").getToolDefinition(); }
+            public String call(String input) {
+                if (first) { first = false; throw new IllegalStateException("offline"); }
+                return "done";
+            }
+        };
+        turn.candidates(List.of(callback));
+        var events = new io.github.javaside.springai.codetui.agent.tools.ToolEventCallback(callback, new StubListener());
+        var main = new org.springframework.ai.chat.model.ToolContext(java.util.Map.of(ToolTurn.KEY, turn));
+        assertThrows(IllegalStateException.class, () -> events.call("{}", main));
+        assertEquals("done", events.call("{}", main));
+        events.call("{}", new org.springframework.ai.chat.model.ToolContext(java.util.Map.of(ToolTurn.KEY, turn, "taskId", "child")));
+        turn.candidates(List.of()); // L2 续跑后同名工具已经改为直接提供
+        callback.first = true;
+        assertThrows(IllegalStateException.class, () -> events.call("{}", main));
+        assertEquals(new ToolTurn.Calls(2, 1), turn.snapshot("完成").calls().get("demo"));
     }
     @Test void tokenizationNeverHoldsSnapshotLock() {
         var ref = new java.util.concurrent.atomic.AtomicReference<ToolTurn>();
@@ -91,7 +119,7 @@ class ToolTurnTest {
         agent.submit("test");
         assertTrue(done.await(10, TimeUnit.SECONDS));
         if (listener.failure != null) fail(listener.failure);
-        assertEquals(new ToolTurn.Summary("完成", 2, 1, 0, 0, 0, 0, 0, 4, 0, true), agent.lastToolTurn());
+        assertEquals(new ToolTurn.Summary("完成", 2, 1, 0, 0, 0, java.util.Map.of(), 0, 4, 0, true), agent.lastToolTurn());
     }
 
     @Test void switchDiscardsLateCancellationAndClearsPreviousFailure() throws Exception {
@@ -127,6 +155,15 @@ class ToolTurnTest {
     @Test void estimatorFailureIsNotReportedAsSavings() {
         var turn = new ToolTurn(s -> { throw new IllegalArgumentException(); });
         turn.candidates(List.of(tool("abc")));
-        assertFalse(turn.snapshot("取消").estimated());
+        turn.started("ToolSearch");
+        turn.found("[\"abc\"]");
+        turn.request(List.of(tool("toolSearchTool"), tool("abc")));
+        turn.started("abc");
+        var stats = turn.snapshot("取消");
+        assertFalse(stats.estimated());
+        assertEquals(1, stats.pool());
+        assertEquals(1, stats.loaded());
+        assertEquals(1, stats.discovered());
+        assertEquals(1, stats.called());
     }
 }
