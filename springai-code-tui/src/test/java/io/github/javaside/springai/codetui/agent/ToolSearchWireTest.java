@@ -32,11 +32,13 @@ class ToolSearchWireTest {
         String entry = "toolSearchTool";
         var mapper = new ObjectMapper();
         List<List<String>> requests = new CopyOnWriteArrayList<>();
+        List<String> systems = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
             var body = mapper.readTree(exchange.getRequestBody().readAllBytes());
             var names = new ArrayList<String>();
             for (var t : body.path("tools")) names.add(t.path("function").path("name").asString());
+            if (names.contains("Skill")) systems.add(body.path("messages").get(0).path("content").asString());
             boolean search = requests.isEmpty() || requests.size() == 3;
             if (names.contains("Skill") || requests.size() >= 3) requests.add(names);
             String delta = search ? """
@@ -83,6 +85,13 @@ class ToolSearchWireTest {
                 listener.completed.clear();
             }
             assertEquals(3, requests.size());
+            String system = systems.get(0);
+            String instructions = system.substring(system.indexOf("工作方式："), system.indexOf("<environment_info>"));
+            int estimate = rt.tokenCountEstimator().estimate(instructions);
+            System.out.println("default instructions tokens=" + estimate);
+            assertFalse(instructions.contains("回合永远无法完成"));
+            assertTrue(instructions.contains("分批") && instructions.contains("两百行"));
+            assertTrue(instructions.contains("conversation_search") && instructions.contains("权限引擎"));
             assertEquals(List.of("内置", entry, "MCP demo（待发现）"),
                     agent.toolCosts().stream().map(c -> c.source()).toList());
             for (int i = 0; i < 3; i++) {
