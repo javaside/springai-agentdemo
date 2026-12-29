@@ -71,12 +71,23 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
         Builder(SemanticSearch settings, int limit) { names = new Names(settings, limit); }
         @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), names); }
     }
+    /** 跨回合只共享语义服务状态和冷却时间，不共享 Lucene 索引或授权回调。 */
+    public static final class Factory {
+        private final SemanticSearch settings;
+        private final int limit;
+        public Factory(Map<String,String> env, int limit) {
+            this.settings = SemanticSearch.from(env);
+            this.limit = limit;
+        }
+        public McpDiscoveryAdvisor open() { return new Builder(settings, limit).build(); }
+        public String status() { return settings.status(); }
+    }
     public static McpDiscoveryAdvisor create(Map<String,String> env, int limit) {
         return new Builder(SemanticSearch.from(env), limit).build();
     }
     public static McpDiscoveryAdvisor create() { return create(Map.of()); }
     static McpDiscoveryAdvisor create(Map<String,String> env) { return new Builder(SemanticSearch.from(env)).build(); }
-    public McpDiscoveryAdvisor newDispatch() { return new Builder(index.settings).build(); }
+    public McpDiscoveryAdvisor newDispatch() { return new Builder(index.settings, index.maxResults).build(); }
     public String status() { return index.settings.status(); }
     ToolDefinition definition() { return searchDefinition; }
     public void close() {
@@ -253,7 +264,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
             }
             var scope = current.vectors();
             if (scope != null && !serviceOnly && ranked.isEmpty()) {
-                candidates = scope.rank(new ToolSearchRequest(request.sessionId(), query, LIMIT, null), catalog, candidates);
+                candidates = scope.rank(new ToolSearchRequest(request.sessionId(), query, limit, null), catalog, candidates);
             }
             for (var ref : candidates) ranked.putIfAbsent(ref.toolName(), ref);
             if (serviceOnly) service.forEach(ranked::putIfAbsent);

@@ -97,6 +97,36 @@ class SemanticSearchTest {
         var third = new ToolReference("third", null, "extra");
         assertEquals(List.of(DOCS.get(1), DOCS.get(0), third), SemanticSearch.fuse(DOCS, List.of(third, DOCS.get(1))));
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"lucene", "vector", "hybrid"})
+    void configuredLimitSurvivesChildDispatch(String strategy) {
+        env.put("CODETUI_TOOL_SEARCH_STRATEGY", strategy);
+        var targets = java.util.stream.IntStream.range(0, 12).mapToObj(i ->
+                ToolSearchLoopTest.target("mcp__demo__capture_" + i, new java.util.concurrent.atomic.AtomicInteger())).toList();
+        String query = strategy.equals("lucene") ? "capture" : "photograph";
+        for (int limit : List.of(1, 3, 10)) {
+            try (var main = McpDiscoveryAdvisor.create(env, limit); var child = main.newDispatch()) {
+                var snapshot = main.deferred(targets, t -> t);
+                assertEquals(limit, ToolSearchLoopTest.discover(main, snapshot, query, true).size(), "主回合");
+                assertEquals(limit, ToolSearchLoopTest.discover(child, snapshot, query, false).size(), "子派发");
+            }
+        }
+    }
+    @Test void dispatchRetainsFallbackAfterAdvisorClose(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
+        status = 503;
+        var dispatch = new io.github.javaside.springai.codetui.agent.discovery.ToolDispatch(root,null,null,null,null,root.resolve("tools.json"),env);
+        var target = ToolSearchLoopTest.target(CAPTURE, new java.util.concurrent.atomic.AtomicInteger());
+        try (var first = dispatch.advisor()) {
+            ToolSearchLoopTest.discover(first, first.deferred(List.of(target), t -> t), "photograph", true);
+        }
+        assertTrue(dispatch.status().contains("降级 lucene"),dispatch.status());
+        assertTrue(dispatch.status().contains("503"));
+        int count = calls.size();
+        try (var next = dispatch.advisor()) {
+            ToolSearchLoopTest.discover(next, next.deferred(List.of(target), t -> t), "photograph", false);
+        }
+        assertEquals(count, calls.size(), "冷却期间不得再次请求");
+    }
     @Test void productionAdvisorUsesConfiguredModelAndChildScope() {
         var main = McpDiscoveryAdvisor.create(env);
         var child = main.newDispatch();

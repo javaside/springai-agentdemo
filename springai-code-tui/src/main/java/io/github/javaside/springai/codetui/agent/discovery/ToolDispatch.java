@@ -22,21 +22,24 @@ public final class ToolDispatch {
     private final AgentListener listener;
     private final HookRegistry hooks;
     private final ToolSettings settings;
-    private final Map<String,String> env;
+    private final McpDiscoveryAdvisor.Factory discovery;
     private final Preferences defaults;
 
     public ToolDispatch(Path root, McpRegistry mcp, PermissionEngine engine, AgentListener listener, HookRegistry hooks) {
+        this(root, mcp, engine, listener, hooks, Path.of(System.getProperty("user.home"), ".codetui", "tools.json"), System.getenv());
+    }
+    public ToolDispatch(Path root, McpRegistry mcp, PermissionEngine engine, AgentListener listener, HookRegistry hooks,
+                        Path file, Map<String,String> environment) {
         this.root = root;
         this.mcp = mcp;
         this.engine = engine;
         this.listener = listener;
         this.hooks = hooks;
-        var file = Path.of(System.getProperty("user.home"), ".codetui", "tools.json");
-        try { settings = ToolSettings.load(file); }
+        try { settings = ToolSettings.load(file, environment); }
         catch (IOException e) { throw new UncheckedIOException(e); }
-        var config = new HashMap<>(System.getenv());
+        var config = new HashMap<>(environment);
         config.put("CODETUI_TOOL_SEARCH_STRATEGY", settings.strategy());
-        env = Map.copyOf(config);
+        discovery = new McpDiscoveryAdvisor.Factory(settings.enabled() ? config : Map.of(), settings.maxResults());
         // 未选择加载策略的旧用户保持原行为，显式使用新配置后按来源默认值解析。
         defaults = new Preferences(java.nio.file.Files.notExists(file) ? Map.of(Origin.MCP, Mode.DIRECT) : Map.of(), Map.of());
     }
@@ -54,7 +57,7 @@ public final class ToolDispatch {
         return plan(entries, new Scope(allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root))), named), settings, preferences);
     }
     public String status() {
-        return settings.enabled() ? settings.strategy() + "，最多 " + settings.maxResults() + " 项" : "已关闭";
+        return settings.enabled() ? discovery.status() + "，最多 " + settings.maxResults() + " 项" : "已关闭";
     }
     public List<String> describe(Plan plan) {
         List<String> lines = new ArrayList<>();
@@ -68,7 +71,7 @@ public final class ToolDispatch {
         return List.copyOf(lines);
     }
     public McpDiscoveryAdvisor advisor() {
-        return McpDiscoveryAdvisor.create(env, settings.maxResults());
+        return discovery.open();
     }
     private boolean current(Entry entry) {
         // 同名重连后不能把旧授权转给新实例。
