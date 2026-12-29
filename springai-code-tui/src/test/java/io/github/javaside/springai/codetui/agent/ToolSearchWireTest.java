@@ -97,6 +97,7 @@ class ToolSearchWireTest {
             String instructions = system.substring(system.indexOf("工作方式："), system.indexOf("<environment_info>"));
             int estimate = rt.tokenCountEstimator().estimate(instructions);
             System.out.println("default instructions tokens=" + estimate);
+            assertTrue(instructions.contains("未经用户明确要求，不向第三方发送反馈"));
             assertFalse(instructions.contains("回合永远无法完成"));
             assertTrue(instructions.contains("分批") && instructions.contains("两百行"));
             assertTrue(instructions.contains("conversation_search") && instructions.contains("权限引擎"));
@@ -111,6 +112,7 @@ class ToolSearchWireTest {
                 assertEquals(names.size(), new HashSet<>(names).size(), names.toString());
             }
             var open = new SubagentSpec("x", "x", "x", List.of(), List.of(), null, List.of());
+            assertTrue(rt.subagentRunner().effectiveSystemPrompt(open).contains("未经用户明确要求，不向第三方发送反馈"));
             assertEquals("ok", rt.subagentRunner().run(open, "demo", "find", 1L));
             assertEquals(5, requests.size());
             assertTrue(requests.get(3).contains(entry));
