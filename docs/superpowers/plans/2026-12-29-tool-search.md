@@ -22,28 +22,28 @@
 - 同批猜名不能执行（1、3）。
 - 无候选时不能重复发送工具或计入入口成本（4）。
 
-### 1. 锁定官方机制的边界
+### Task 1. 锁定官方机制的边界
 
 - [ ] 扩展 `agent/mcp/OfficialDiscoveryTest.java` 与 `OfficialDiscoveryWireTest.java`，复用脚本模型跑原生、最小常驻扩展、现有路径。用 `assertEquals(List.of(SEARCH), m.names(0))` 校验原生首包，混合路径断言保留 Read，`assertEquals(0, m.executions.get())` 校验同批猜名。覆盖流式和阻塞。
 - [ ] 跑 `OfficialDiscoveryTest,OfficialDiscoveryWireTest`，记录纯原生无法保持混合常驻的失败断言及请求体差异。
 - [ ] 在测试夹具最小适配选定路径，保留原生对照；不按工具名模拟执行。记录索引复用、历史污染和授权差异。
 - [ ] 复跑同组，确认通过；提交 `test: 固定通用工具发现的官方循环边界`。
 
-### 2. 目录、规则与配置
+### Task 2. 目录、规则与配置
 
 - [ ] 新增 `agent/discovery/ToolPlannerTest.java`、`ToolSettingsTest.java`，扩展 `agent/mcp/McpConfigLoaderTest.java`。断言 `assertTrue(empty.direct().isEmpty())`、`assertTrue(empty.candidates().isEmpty())`、`assertEquals(List.of("Grep"), names(enabled.candidates()))`；覆盖关闭、拒绝、显式延迟、参数 DENY、白名单、隐藏及重名。
 - [ ] 跑 `ToolPlannerTest,ToolSettingsTest,McpConfigLoaderTest`，验证旧默认不能区分省略和 direct。
 - [ ] 在 `agent/discovery/` 新建 `ToolSettings.load(Path): ToolSettings`、`ToolPlanner.plan(List<Entry>, Scope, ToolSettings, Preferences): Plan`，类型为 ToolPlanner 内嵌不可变记录，Entry 含回调、来源、归属、代次；Scope 区分未限制与明确空；Preferences 提供来源和点名加载偏好；Plan 返回 direct、candidates、excluded 和决策原因。按设计三步决策，不引入预设。`agent/mcp/McpServerConfig.java` 和 `McpConfigLoader.java` 保留未指定状态，覆盖两种传输；配置文件 `~/.codetui/tools.json` 读取设计示例字段，缺省开启、lucene、5，未指定策略时沿用已有环境配置，拒绝非法值。
 - [ ] 复跑同组通过，提交 `feat: 统一工具目录和加载策略解析`。
 
-### 3. 接入真实主子派发
+### Task 3. 接入真实主子派发
 
 - [ ] `agent/ToolSearchWireTest.java` 新增无 MCP 延迟 Grep、同批猜名、拒绝、重载撤销及并发用例。断言 `assertFalse(first.contains("Grep"))`、`assertTrue(next.contains("Grep"))`（比较请求工具名集合），重置后再次不可见。旧回调和同名替代回调调用数均为零。
 - [ ] 跑 `ToolSearchWireTest,McpDiscoveryAdvisorTest,OfficialDiscoveryWireTest`，见内置工具首包仍常驻而红。
 - [ ] 修改 `agent/AgentTools.java`、`CodingAgent.java`、`subagent/SubagentRunner.java` 与 `mcp/{McpRegistry,McpDiscoveryAdvisor}.java`（均在 agent 下）。从 defaultTools 移出已装饰回调，MCP 仅提供目录快照；主回合与每个子派发消费 Plan，非空候选才挂入口，搜索生命周期不依赖 MCP。沿用原身份、Hooks、限流及降级配置，返回与执行前验证撤销和代次，隔离索引并关闭派发资源。
 - [ ] 同组及 `OfficialDiscoveryScopeTest,OfficialDiscoverySessionTest` 通过，提交 `feat: 主子派发统一按需发现工具`。
 
-### 4. 可观测性、迁移与选型
+### Task 4. 可观测性、迁移与选型
 
 - [ ] `agent/ToolSearchWireTest.java` 和 `ui/ToolStatusTest.java` 断言 `assertEquals(0, emptySearchCost)`、`assertFalse(display.contains(secretMarker))`，比较首包真实名称与工具统计；跑 `ToolSearchWireTest,ToolStatusTest`，观察缺少加载原因。
 - [ ] 在 `agent/session/ToolTurn.java`、`agent/CodingAgent.java`、`ui/CodeTuiView.java` 接入 `/tools`、`/context`，展示规则来源、候选与实发统计。更新模块 `docs/guide/mcp.md` 的省略和显式 direct 迁移说明。复跑同组通过。

@@ -83,6 +83,20 @@ class OfficialDiscoveryTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
+    void mixedDiscoveryKeepsReadAndResetsBuiltInCandidate(boolean stream) {
+        var m = new Script();
+        var grep = ToolSearchLoopTest.target("Grep", m.executions);
+        var client = m.client(true, new DiscoveryCandidate.Names(new LuceneToolIndex(0.0f)));
+        m.ask(new AssistantMessage.ToolCall("discover", "function", SEARCH, "{\"query\":\"Grep\"}"));
+        m.send(client, stream, "mixed-builtins", grep);
+        assertEquals(List.of("Read", SEARCH), m.names(0));
+        assertEquals(List.of("Grep", "Read", SEARCH), m.names(1));
+        assertEquals(0, m.executions.get());
+        m.send(client, stream, "mixed-builtins", grep);
+        assertEquals(List.of("Read", SEARCH), m.names(2));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
     void nativeIndexVsNormalizedDescription(boolean stream) {
         for (boolean normalize : List.of(false, true)) {
             var m = new Script();
