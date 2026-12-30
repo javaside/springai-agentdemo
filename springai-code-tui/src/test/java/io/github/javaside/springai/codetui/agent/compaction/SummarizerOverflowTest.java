@@ -14,7 +14,7 @@ class SummarizerOverflowTest {
         assertTrue(SummarizerOverflow.isOverflow(new RuntimeException(
                 "Prompt is too long: 195300 tokens > 190000 maximum")));
         assertTrue(SummarizerOverflow.isOverflow(new RuntimeException(
-                "This model's MAXIMUM CONTEXT LENGTH is 65536 tokens.")));
+                "This model's MAXIMUM CONTEXT LENGTH is 65536 tokens. You requested 65537 tokens.")));
         assertTrue(SummarizerOverflow.isOverflow(new RuntimeException("input too long for model")));
     }
 
@@ -22,7 +22,8 @@ class SummarizerOverflowTest {
     void walksCauseChainForWrappedServerErrors() {
         // Spring AI 常把服务端 4xx 包在通用 RuntimeException 里
         RuntimeException wrapped = new RuntimeException("call failed",
-                new IllegalStateException(new RuntimeException("maximum context length is 163857 tokens")));
+                new IllegalStateException(new RuntimeException(
+                        "maximum context length is 163857 tokens. However, you requested 170000 tokens.")));
         assertTrue(SummarizerOverflow.isOverflow(wrapped));
     }
 
@@ -40,6 +41,12 @@ class SummarizerOverflowTest {
             "{\"error\":{\"type\":\"prompt_too_long\"}}",
             "{\"code\":\"input_too_long\"}",
             "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens. Please reduce the length of the messages.\"}}",
+            "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens "
+                    + "(8000 in the messages, 1000 in the completion). Please reduce the length of the messages or completion.",
+            "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens. "
+                    + "Please reduce the length of the messages or tools.",
+            "Prompt is too long: 9000 tokens > 8192 maximum. Please shorten your prompt.",
+            "The input token count (9000) exceeds the maximum number of tokens allowed (8192). Please reduce your input.",
             "The input token count (9000) exceeds the maximum number of tokens allowed (8192).",
             "Context length exceeded: 9000 tokens > 8192 tokens",
             "Input length 9000 exceeds the maximum context length of 8192 tokens.",
@@ -64,6 +71,18 @@ class SummarizerOverflowTest {
             "{\"error\":{\"message\":\"invalid field: prompt_too_long\",\"input\":{\"code\":\"input_too_long\"}}}",
             "{\"error\":{\"code\":\"max_tokens_exceeded\"}}",
             "{\"error\":{\"type\":\"rate_limit_exceeded\"}}",
+            "This model's MAXIMUM CONTEXT LENGTH is 65536 tokens.",
+            "maximum context length is 163857 tokens",
+            "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens.\"}}",
+            "maximum context length is 8192 tokens. You requested 8192 tokens.",
+            "maximum context length is 8192 tokens. However, your messages resulted in 800 tokens.",
+            "maximum context length is 8192 tokens. You requested 9000 tokens. Echoed from prompt.",
+            "The input token count (8191) exceeds the maximum number of tokens allowed (8192).",
+            "Input length 8192 exceeds the maximum context length of 8192 tokens.",
+            "Prompt is too long: 12 tokens > 8192 maximum",
+            "Context length exceeded: 8192 tokens > 8192 tokens",
+            "上下文长度超过限制：9000 > 0",
+            "Input is too long: 99999999999999999999999 tokens > 8192 maximum",
             "maximum context length is 8192 tokens; requested model not found",
             "input too long: 12 tokens echoed from prompt",
             "invalid parameter: context length exceeded: 9000 tokens > 8192 tokens",
@@ -72,7 +91,10 @@ class SummarizerOverflowTest {
             "input length 9000 exceeds the maximum file size of 8192 bytes"
     })
     void excludesEchoesAndUnrelatedLimits(String body) {
-        assertFalse(SummarizerOverflow.isOverflow(new RuntimeException("400 - " + body)));
+        var failure = new org.springframework.web.client.RestClientResponseException("error", 400, "", null,
+                body.getBytes(java.nio.charset.StandardCharsets.UTF_8), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(SummarizerOverflow.serverRejected(failure), body);
+        assertFalse(SummarizerOverflow.isOverflow(new RuntimeException("400 - " + body)), body);
     }
 
     private static RuntimeException cyclicCause() {

@@ -7,6 +7,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.Locale;
 import java.util.concurrent.CancellationException;
+import java.util.regex.Pattern;
 
 /** 主请求撤回只信服务端；同步摘要还兼容 Spring AI 转译后的明确错误。 */
 public final class SummarizerOverflow {
@@ -67,21 +68,35 @@ public final class SummarizerOverflow {
         }
     }
 
+    private static final String TOO_LONG = "(?:(?:prompt|input)(?: is)? too long|输入过长)";
+    private static final String EXCEEDED = "(?:context (?:length|window) exceeded|上下文长度 ?(?:超限|超过限制))";
+    private static final String ACTUAL = "(?<actual>[1-9]\\d{0,8})";
+    private static final String LIMIT = "(?<limit>[1-9]\\d{0,8})";
+    // 仅在数值比较后接受缩短请求的建议，不用任意尾串吞掉参数错误或输入回显。
+    private static final String END = "[.!。]?(?: please (?:reduce|shorten) (?:the length of )?"
+            + "(?:(?:the|your) )?(?:messages|prompt|input|request)(?: or (?:completion|tools|functions))?[.!]?)?";
+    private static final Pattern[] COMPARISONS = {
+            Pattern.compile("(?:" + TOO_LONG + "|" + EXCEEDED + ")[:：] *" + ACTUAL
+                    + "(?: tokens)? *> *" + LIMIT + "(?: tokens)?(?: maximum)?" + END),
+            Pattern.compile("(?:this model's )?maximum context length is " + LIMIT + " tokens[.]? "
+                    + "(?:however, )?(?:you requested|your messages resulted in) " + ACTUAL + " tokens"
+                    + "(?: \\(\\d+ in (?:the )?messages, \\d+ in (?:the )?completion\\))?" + END),
+            Pattern.compile("(?:the )?input token count \\(" + ACTUAL
+                    + "\\) exceeds the maximum number of tokens allowed \\(" + LIMIT + "\\)" + END),
+            Pattern.compile("(?:the )?(?:input|prompt) length (?:of )?" + ACTUAL + "(?: tokens)? exceeds "
+                    + "(?:the )?maximum context length (?:of )?" + LIMIT + "(?: tokens)?" + END)
+    };
+
     private static boolean explicit(String message) {
         if (message == null) return false;
-        String text = message.strip().toLowerCase(Locale.ROOT);
-        // 整句匹配，避免把参数错误中回显的输入或孤立的 requested 当成超限。
-        String comparison = "[:：] *\\d+(?: tokens)?(?: *> *\\d+(?: tokens)?(?: maximum)?)?";
-        return code(text)
-                || text.matches("(?:(?:prompt|input)(?: is)? too long|输入过长)(?: for model|[:：]|" + comparison + ")?[.!。]?")
-                || text.matches("(?:context (?:length|window) exceeded|上下文长度 ?(?:超限|超过限制))"
-                        + "(?:" + comparison + ")?[.!。]?")
-                || text.matches("(?:this model's )?maximum context length is \\d+ tokens[.]?"
-                        + "(?: (?:however, )?(?:you requested|your messages resulted in) \\d+ tokens"
-                        + "(?: \\(\\d+ in (?:the )?messages, \\d+ in (?:the )?completion\\))?[.]?"
-                        + "(?: please reduce the length of the messages(?: or completion)?[.]?)?)?")
-                || text.matches("(?:the )?input token count \\(\\d+\\) exceeds the maximum number of tokens allowed \\(\\d+\\)[.]?")
-                || text.matches("(?:the )?(?:input|prompt) length (?:of )?\\d+(?: tokens)? exceeds "
-                        + "(?:the )?maximum context length (?:of )?\\d+(?: tokens)?[.]?");
+        String text = message.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        for (Pattern pattern : COMPARISONS) {
+            var match = pattern.matcher(text);
+            if (match.matches()) {
+                return Integer.parseInt(match.group("actual")) > Integer.parseInt(match.group("limit"));
+            }
+        }
+        return code(text) || text.matches("(?:" + TOO_LONG + "(?: for model|[:：])?|" + EXCEEDED + ")[.!。]?")
+                || text.matches("(?:" + TOO_LONG + "|" + EXCEEDED + ")[:：] *" + ACTUAL + "(?: tokens)?[.!。]?");
     }
 }
