@@ -163,7 +163,12 @@ class ToolSearchWireTest {
                 assertTrue(listener.errors.isEmpty());
                 assertEquals(List.of("Bash", "Edit", "Read", "Write"), requests.get(9).stream().sorted().toList());
                 assertFalse(agent.toolStatus().toString().contains(entry));
+                assertAll(() -> assertEquals(4, agent.toolStatus().size()),
+                        () -> assertFalse(agent.toolStatus().toString().contains("工具检索：")),
+                        () -> assertEquals("", agent.searchStatus()));
                 agent.presets().select("dev",false);
+                assertFalse(agent.searchStatus().isBlank());
+                assertTrue(agent.toolStatus().contains("工具检索：" + agent.searchStatus()));
                 agent.bindBuiltinTools(rt.builtinTools().stream().filter(t -> !t.getToolDefinition().name().equals("Skill")).toList());
                 agent.submit("test", "blocked");
                 assertFalse(listener.errors.isEmpty());

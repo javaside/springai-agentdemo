@@ -57,8 +57,15 @@ public final class ToolDispatch {
         if (mcp != null) for (var group : mcp.toolGroups()) {
             for (var tool : group.tools()) entries.add(new Entry(tool, Origin.MCP, group.name(), Mode.valueOf(group.exposure().name())));
         }
+        return plan(entries, new Scope(authorized(allowed), named), settings, preferences);
+    }
+    private Predicate<String> authorized(Predicate<String> allowed) {
         var denied = engine.effectiveRules().stream().filter(r -> r.behavior() == PermissionBehavior.DENY && r.pattern() == null).toList();
-        return plan(entries, new Scope(allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root) || r.matches(policyName(n), "", false, root))), named), settings, preferences);
+        return allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root) || r.matches(policyName(n), "", false, root)));
+    }
+    public String searchStatus(Predicate<String> allowed) {
+        return settings.enabled() && settings.tools().get(SEARCH) != Mode.HIDDEN && authorized(allowed).test(SEARCH)
+                ? status() : "";
     }
     /** 排队时冻结可见上限；出队时只允许收窄，同名重连也不是同一个授权对象。 */
     public Plan intersect(Plan queued, Plan latest) {
@@ -82,7 +89,9 @@ public final class ToolDispatch {
     }
     public List<String> describe(Plan plan) {
         List<String> lines = new ArrayList<>();
-        lines.add("工具检索：" + status());
+        if (plan.direct().stream().anyMatch(entry -> entry.name().equals(SEARCH))) {
+            lines.add("工具检索：" + status());
+        }
         for (var entry : plan.direct()) lines.add("常驻  " + entry.name() + " · " + plan.reasons().get(entry.name()));
         for (var entry : plan.candidates()) lines.add("按需  " + entry.name() + " · " + plan.reasons().get(entry.name()));
         for (var entry : plan.excluded()) {

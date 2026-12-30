@@ -189,7 +189,9 @@ public final class CodingAgent implements SubmitHandler {
     }
 
     @Override public String searchStatus() {
-        if (subagentRunner != null && subagentRunner.dispatch() != null) return subagentRunner.dispatch().status();
+        if (subagentRunner != null && subagentRunner.dispatch() != null) {
+            return subagentRunner.dispatch().searchStatus(presets()::selectedAllows);
+        }
         return mcpRegistry == null ? "" : mcpRegistry.discovery().status();
     }
 

@@ -92,6 +92,12 @@ public final class PresetRegistry {
         } catch (IOException ex) { throw new IllegalStateException("无法读取项目预设，请重新选择", ex); }
         throw new IllegalStateException("项目预设已变化，请 /reload 后重新确认");
     }
+    /** 仅用于界面渲染，不读磁盘；派发仍须通过 current() 的内容校验。 */
+    public synchronized boolean selectedAllows(String name) {
+        var definition = definitions.get(selected);
+        return definition != null && definition.preset().allows(name);
+    }
+
     public synchronized AgentPreset current() {
         var d = preview(selected);
         if (!expected.equals(identity(d))) throw new IllegalStateException("预设已变化，请用 /preset 重新选择");
