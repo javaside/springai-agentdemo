@@ -57,6 +57,8 @@ public final class MediaReferencePreservingCompactionStrategy implements Compact
 
     /** 字段缺失时的占位——留空会让列对不齐，读的人分不清是缺值还是错位。 */
     private static final String ABSENT = "-";
+    // 各列已清洗控制字符，制表符可无歧义分隔含空格的路径。
+    private static final String PATH_MARKER = "\tpath: ";
 
     private final CompactionStrategy delegate;
 
@@ -100,7 +102,20 @@ public final class MediaReferencePreservingCompactionStrategy implements Compact
             for (SessionEvent ev : archived) {
                 if (ev == null) continue;
                 for (String text : addressableTexts(ev.getMessage())) {
-                    collectBlocks(text, byPath);
+                    // 前次清单已经不是引用块。只继承官方标记的合成事件，避免把用户仿写的清单当附件。
+                    if (ev.isSynthetic() && text.startsWith(MANIFEST_HEADER + "\n")) {
+                        for (String line : text.split("\n")) {
+                            int marker = line.indexOf(PATH_MARKER);
+                            if (marker >= 0) {
+                                byPath.putIfAbsent(line.substring(marker + PATH_MARKER.length()), line);
+                            } else if (line.startsWith("  ") && !line.startsWith("  （另有 ")) {
+                                // 旧清单是空格对齐的四列，路径也可能含空格，只能按原行继承。
+                                byPath.putIfAbsent(line, line);
+                            }
+                        }
+                    } else {
+                        collectBlocks(text, byPath);
+                    }
                 }
             }
         }
@@ -186,7 +201,7 @@ public final class MediaReferencePreservingCompactionStrategy implements Compact
         return "  " + pad(clean(name), 24)
                 + " " + pad(clean(f.get("mime_type")), 12)
                 + " " + pad(clean(f.get("dimensions")), 12)
-                + " " + clean(path);
+                + PATH_MARKER + MediaArtifact.sanitizeName(path); // 路径可能包含完整 SHA，不能按显示列截断
     }
 
     /**

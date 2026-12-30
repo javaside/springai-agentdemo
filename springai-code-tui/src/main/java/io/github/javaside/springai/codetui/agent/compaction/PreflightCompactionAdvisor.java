@@ -21,14 +21,9 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
     static final int ORDER = Ordered.HIGHEST_PRECEDENCE + 999;
 
     private final SessionService sessions;
-    private final CompleteTokenCountTrigger trigger;
+    private final LongSupplier threshold;
+    private final TokenCountEstimator estimator;
     private final CompactionStrategy strategy;
-
-    PreflightCompactionAdvisor(SessionService sessions, long threshold, CompactionStrategy strategy) {
-        this.sessions = sessions;
-        this.trigger = new CompleteTokenCountTrigger(threshold, String::length);
-        this.strategy = strategy;
-    }
 
     /**
      * <b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。
@@ -36,7 +31,8 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
     public PreflightCompactionAdvisor(SessionService sessions, LongSupplier threshold,
                                TokenCountEstimator estimator, CompactionStrategy strategy) {
         this.sessions = sessions;
-        this.trigger = new CompleteTokenCountTrigger(threshold, estimator);
+        this.threshold = threshold;
+        this.estimator = estimator;
         this.strategy = strategy;
     }
 
@@ -49,7 +45,7 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
             Object value = request.context().get(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY);
             if (value instanceof String sessionId && !sessionId.isBlank()
                     && sessions.findById(sessionId) != null) {
-                sessions.compact(sessionId, trigger, strategy);
+                sessions.compact(sessionId, OfficialCompaction.trigger(threshold.getAsLong(), estimator), strategy);
             }
             return chain.nextStream(request);
         });

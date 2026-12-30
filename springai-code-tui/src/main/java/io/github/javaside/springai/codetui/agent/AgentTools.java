@@ -13,7 +13,7 @@ import io.github.javaside.springai.codetui.agent.background.BackgroundTaskRegist
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskTool;
 import io.github.javaside.springai.codetui.agent.background.TaskResultStore;
 import io.github.javaside.springai.codetui.agent.compaction.BoundedSummarizationCompactionStrategy;
-import io.github.javaside.springai.codetui.agent.compaction.CalibrationState;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
 import io.github.javaside.springai.codetui.agent.compaction.ModelContextWindows;
 import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionAdvisor;
@@ -167,8 +167,6 @@ public final class AgentTools {
     private static final long SUMMARY_PROMPT_TOKEN_RESERVE = 4_000L;
     /** 摘要输出的显式上限（maxTokens=8192 之外的预留量）：乐观全量的成功判据是「输入预算内」，输出由再压缩与本地兜底兜住。 */
     private static final long SUMMARY_OUTPUT_RESERVE = 8_000L;
-    /** 摘要请求的硬输出上限：无它时部分家的输出可膨胀到输入级，压缩产物反而顶破目标预算。 */
-    private static final int SUMMARY_MAX_OUTPUT_TOKENS = 8192;
 
     static long contextWindow(ProviderRegistry registry) {
         return modelSnapshot(registry).windowTokens();
@@ -754,26 +752,11 @@ public final class AgentTools {
         java.util.function.LongSupplier targetBudget = () ->
                 Math.max(8_000L, (long) (contextWindow.getAsLong() * COMPACTION_TARGET_RATIO)
                         - MEDIA_MANIFEST_TOKEN_RESERVE);
-        java.util.function.LongSupplier manualTargetBudget = () ->
-                Math.max(8_000L, contextWindow.getAsLong() / 4L - MEDIA_MANIFEST_TOKEN_RESERVE);
-
-        // 单一 CalibrationState：auto/manual 两条策略共享——/compact 学到的容量立即被自动压缩复用，反之亦然。
-        CalibrationState calibrationState = new CalibrationState();
-        java.util.function.Supplier<BoundedSummarizationCompactionStrategy.ModelSnapshot> snapshot =
-                () -> modelSnapshot(registry);
-
-        CompactionStrategy autoStrategy = autoCompaction(
-                new BoundedSummarizationCompactionStrategy(targetBudget,
-                        tokenCountEstimator::estimate,
-                        summarizeChunk(auxClient),
-                        snapshot, calibrationState),
-                listener);
-
-        CompactionStrategy manualStrategy = manualCompaction(
-                new BoundedSummarizationCompactionStrategy(manualTargetBudget,
-                        tokenCountEstimator::estimate,
-                        summarizeChunk(auxClient),
-                        snapshot, calibrationState, MANUAL_MAX_EVENTS_TO_KEEP));
+        // /model 切换后窗口预算和辅助模型都必须跟随当前配置，不复用主请求的工具链。
+        ChatModel summaryModel = auxChatModel(registry);
+        CompactionStrategy autoStrategy = autoCompaction(request -> OfficialCompaction
+                .auto(targetBudget.getAsLong(), summaryModel, tokenCountEstimator).compact(request), listener);
+        CompactionStrategy manualStrategy = manualCompaction(OfficialCompaction.manual(summaryModel, tokenCountEstimator));
 
         // 官方 2.1.0 的 SessionMemoryAdvisor.Builder 无 defaultUserId（Session 已无 userId 概念），会话归属改由 sessionId 表达。
         SessionMemoryAdvisor memoryAdvisor = SessionMemoryAdvisor.builder(sessionService)
@@ -1377,25 +1360,6 @@ public final class AgentTools {
      */
     static ChatModel auxChatModel(ProviderRegistry registry) {
         return new DynamicAuxChatModel(registry);
-    }
-
-    /**
-     * 压缩摘要的单次 LLM 调用（auto/manual 共用）。
-     *
-     * <p><b>maxTokens=8192</b>：摘要输出若无硬上限，部分家的输出可膨胀到输入级——压缩产物反而顶破
-     * 目标预算，触发线形同虚设。经 {@code DynamicAuxChatModel} 字段级合并后覆盖该家基础值。
-     * system prompt 同步声明输出量级，让上限对模型本身可见（双保险：提示 + 硬截断）。
-     */
-    private static java.util.function.Function<String, String> summarizeChunk(ChatClient auxClient) {
-        return chunk -> auxClient.prompt()
-                .system("Summarize this conversation chunk for continuation. Preserve decisions, constraints, "
-                        + "completed work, pending tasks, errors, commands, and file paths. "
-                        + "Keep the summary under 8000 tokens.")
-                .user(chunk)
-                .options(org.springframework.ai.chat.prompt.ChatOptions.builder()
-                        .maxTokens(SUMMARY_MAX_OUTPUT_TOKENS))
-                .call()
-                .content();
     }
 
     /**

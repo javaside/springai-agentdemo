@@ -1661,6 +1661,10 @@ public final class CodingAgent implements SubmitHandler {
         try {
             listener.onCompactionStarted("manual");
             CompactionResult result = sessionService.compact(sessionId, req -> true, manualStrategy);
+            if (result.isUnchanged()) {
+                listener.onCompactionFailed("未压缩：没有可归档的完整轮次或未生成有效摘要");
+                return;
+            }
             listener.onCompactionFinished(result.coveredEventCount(), result.tokensEstimatedSaved());
         } catch (RuntimeException e) {
             listener.onCompactionFailed(String.valueOf(e.getMessage()));

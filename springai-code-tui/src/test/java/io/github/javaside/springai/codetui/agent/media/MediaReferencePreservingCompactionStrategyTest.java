@@ -85,7 +85,20 @@ class MediaReferencePreservingCompactionStrategyTest {
         return CompactionRequest.of(session, List.of(allEvents));
     }
 
-    // ---------- 用例 ----------
+    @Test
+    void manifestOnlyEnhancesSummaryWithoutChangingWindowOrTruncatingPath() {
+        String path = ".codetui/artifacts/" + "a".repeat(64) + ".png";
+        SessionEvent archived = user(ref("aaaaaaaa", "cart.png", path, "image/png", 10, 10));
+        SessionEvent pin = user("pin"), kept = user("kept");
+        var base = new CompactionResult(List.of(archived), List.of(pin), List.of(kept),
+                List.of(new AssistantMessage("summary")), 42, "official");
+        var out = new MediaReferencePreservingCompactionStrategy(r -> base).compact(request(archived, pin, kept));
+        assertEquals(base.coveredEvents(), out.coveredEvents());
+        assertEquals(base.pinnedEvents(), out.pinnedEvents());
+        assertEquals(base.preservedEvents(), out.preservedEvents());
+        assertEquals(base.strategy(), out.strategy());
+        assertTrue(manifestText(out).contains(path));
+    }
 
     @Test
     void summarisedReference_appearsInManifest_withNameAndPath() {

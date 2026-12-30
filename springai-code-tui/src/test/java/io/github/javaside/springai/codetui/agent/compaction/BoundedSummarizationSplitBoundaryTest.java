@@ -1,6 +1,13 @@
 package io.github.javaside.springai.codetui.agent.compaction;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionAdvisorTest.LENGTH;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
@@ -29,6 +36,71 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code unexpected tool_use_id found in tool_result blocks}(见真实故障会话 20260920T030232)。
  */
 class BoundedSummarizationSplitBoundaryTest {
+
+    private static ChatResponse answer(String text) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
+    }
+
+    @Test
+    void autoUsesHalfOfAlreadyReservedBudget() {
+        var events = List.of(user("a".repeat(3000)), user("b".repeat(3000)), user("c".repeat(3000)),
+                user("d".repeat(3000)));
+        var result = OfficialCompaction.auto(14000, p -> answer("summary"), LENGTH).compact(request(events));
+        assertEquals(events.subList(0, 2), result.coveredEvents());
+        assertEquals(events.subList(2, 4), result.preservedEvents());
+    }
+
+    @Test
+    void singleOversizedTurnHasNoArchive() {
+        var result = OfficialCompaction.auto(1, p -> { throw new AssertionError(); }, LENGTH)
+                .compact(request(List.of(user("a".repeat(20000)), assistantCall("x", "Bash"))));
+        assertTrue(result.isUnchanged());
+    }
+
+    @Test
+    void manualTwentySnapsToWholeTurns() {
+        List<SessionEvent> events = new ArrayList<>();
+        for (int i = 0; i < 9; i++) appendTurn(events, i, 1);
+        var result = OfficialCompaction.manual(p -> answer("summary"), LENGTH).compact(request(events));
+        // 官方 2.1.1 切点从 index 7 向后对齐到 index 9，保留 18 条而非强凑 20 条。
+        assertEquals(events.subList(0, 9), result.coveredEvents());
+        assertEquals(events.subList(9, 27), result.preservedEvents());
+        assertNoOrphanToolResult(result);
+    }
+
+    @Test
+    void triggerCountsArgumentsAndResponsesIndependently() {
+        var trigger = OfficialCompaction.trigger(100, LENGTH);
+        assertFalse(trigger.shouldCompact(request(List.of(assistantCall("x", "Bash"), toolResult("x", "Bash")))));
+        String big = "x".repeat(150);
+        assertTrue(trigger.shouldCompact(request(List.of(event(AssistantMessage.builder().content("").toolCalls(
+                List.of(new AssistantMessage.ToolCall("x", "function", "Bash", big))).build())))));
+        assertTrue(trigger.shouldCompact(request(List.of(event(ToolResponseMessage.builder().responses(
+                List.of(new ToolResponseMessage.ToolResponse("x", "Bash", big))).build())))));
+        assertThrows(ArithmeticException.class, () -> OfficialCompaction.trigger(Long.MAX_VALUE, LENGTH));
+        assertThrows(ArithmeticException.class, () -> OfficialCompaction.auto(Long.MAX_VALUE, p -> answer(""), LENGTH));
+    }
+
+    @Test
+    void failedOrBlankSummaryCannotMoveBoundary() {
+        var input = request(List.of(user("a".repeat(20000)), user("b".repeat(20000)), user("end")));
+        AtomicInteger calls = new AtomicInteger();
+        ChatModel limited = p -> {
+            calls.incrementAndGet();
+            assertTrue(p.getContents().length() >= 40000);
+            throw new IllegalArgumentException("context_length_exceeded");
+        };
+        assertTrue(OfficialCompaction.auto(2, limited, LENGTH).compact(input).isUnchanged());
+        assertEquals(1, calls.get());
+        assertTrue(OfficialCompaction.auto(2, p -> answer("  "), LENGTH).compact(input).isUnchanged());
+    }
+
+    @Test
+    void cancellationStopsCompaction() {
+        ChatModel cancelled = p -> { throw new CancellationException(); };
+        var strategy = OfficialCompaction.auto(2, cancelled, LENGTH);
+        assertThrows(CancellationException.class, () -> strategy.compact(request(List.of(user("old"), user("new")))));
+    }
 
     private static final String KEY = "prov:model";
     private static final long WINDOW = 200_000L;

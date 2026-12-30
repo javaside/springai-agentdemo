@@ -4,7 +4,23 @@ import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionS
 import io.github.javaside.springai.codetui.agent.media.FileReference;
 import io.github.javaside.springai.codetui.agent.media.MediaReferencePreservingCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.media.VisionMaterializer;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
+import io.github.javaside.springai.codetui.agent.llm.LlmProvider;
+import io.github.javaside.springai.codetui.agent.llm.ProviderRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.session.CreateSessionRequest;
+import org.springframework.ai.session.DefaultSessionService;
+import org.springframework.ai.session.InMemorySessionRepository;
+import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
+import io.github.javaside.springai.codetui.agent.llm.ModelOption;
+import java.util.ArrayList;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.session.Session;
@@ -38,6 +54,53 @@ import io.github.javaside.springai.codetui.agent.seam.AskRequest;
 class AgentToolsCompactionWiringTest {
 
     private static final String ARCHIVED_PATH = ".codetui/artifacts/b7e2f1a0cafebabe.png";
+
+    @Test
+    void consecutiveSummariesFollowModelAndRetainToolsAndImage() {
+        List<Prompt> prompts = new ArrayList<>();
+        LlmProvider provider = new LlmProvider() {
+            @Override public String id() { return "fake"; }
+            @Override public boolean available() { return true; }
+            @Override public ChatModel chatModel() {
+                return p -> {
+                    prompts.add(p);
+                    return new ChatResponse(List.of(new Generation(new AssistantMessage("memo-" + prompts.size()))));
+                };
+            }
+            @Override public ChatOptions options(String id) { return ChatOptions.builder().model(id).maxTokens(100).build(); }
+            @Override public List<ModelOption> models() {
+                return List.of(new ModelOption("one", "one", ""), new ModelOption("two", "two", ""));
+            }
+            @Override public String defaultModel() { return "one"; }
+        };
+        var registry = new ProviderRegistry(List.of(provider));
+        var strategy = AgentTools.autoCompaction(OfficialCompaction.auto(2, AgentTools.auxChatModel(registry),
+                new JTokkitTokenCountEstimator()), new RecordingListener());
+        var sessions = DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
+        sessions.create(CreateSessionRequest.builder().id("sess-1").build());
+        sessions.appendEvent(archivedWithReference());
+        sessions.appendEvent(SessionEvent.builder().sessionId("sess-1").message(AssistantMessage.builder().content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("x", "function", "Bash", "arg-marker"))).build()).build());
+        sessions.appendEvent(SessionEvent.builder().sessionId("sess-1").message(ToolResponseMessage.builder()
+                .responses(List.of(new ToolResponseMessage.ToolResponse("x", "Bash", "result-marker"))).build()).build());
+        for (String id : List.of("one", "two")) {
+            registry.select(id);
+            sessions.appendEvent(SessionEvent.builder().sessionId("sess-1").message(new UserMessage(id.repeat(50))).build());
+            var result = sessions.compact("sess-1", r -> true, strategy);
+            assertTrue(result.coveredEventCount() > 0);
+            Prompt prompt = prompts.get(prompts.size() - 1);
+            assertEquals(id, prompt.getOptions().getModel());
+            assertEquals(8192, prompt.getOptions().getMaxTokens());
+            assertTrue(prompt.getInstructions().stream().noneMatch(m -> m instanceof ToolResponseMessage
+                    || m instanceof AssistantMessage a && a.hasToolCalls()));
+            assertTrue(result.summary().stream().anyMatch(m -> m.getText().contains(ARCHIVED_PATH)),
+                    () -> id + result.coveredEvents().stream().map(e -> e.isSynthetic() + ":" + e.getMessage().getText()).toList());
+        }
+        assertEquals(2, prompts.size());
+        assertTrue(prompts.get(0).getContents().contains("arg-marker"));
+        assertTrue(prompts.get(0).getContents().contains("result-marker"));
+        assertTrue(prompts.get(1).getContents().contains("memo-1"));
+    }
 
     /** 一条被归档、含图片引用的用户事件。 */
     private static SessionEvent archivedWithReference() {
