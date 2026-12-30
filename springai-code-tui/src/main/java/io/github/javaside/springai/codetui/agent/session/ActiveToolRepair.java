@@ -19,7 +19,8 @@ final class ActiveToolRepair {
 
     static List<SessionEvent> repair(List<SessionEvent> log, List<SessionEvent> active) {
         int boundary = log.size() - 1;
-        while (boundary >= 0 && log.get(boundary).getType() != EventType.COMPACTION) boundary--;
+        // 磁盘重载用 EventType.of 重建类型，不能按对象身份判断。
+        while (boundary >= 0 && !EventType.COMPACTION.equals(log.get(boundary).getType())) boundary--;
         if (boundary < 0) return active;
 
         var repaired = new ArrayList<SessionEvent>();
@@ -55,7 +56,14 @@ final class ActiveToolRepair {
     // 仅发现孤儿时才回查全日志。不能用最近一次同名 ID 猜测归属，也不能复用已归档的结果。
     private static SessionEvent originalCall(List<SessionEvent> log, int boundary, SessionEvent first, String id) {
         // 结果可能是边界保留的原事件，也可能在边界和摘要之后才追加。
-        int index = Math.min(boundary, log.indexOf(first)) - 1;
+        int resultIndex = log.indexOf(first);
+        // 只有合成摘要能隔开调用和结果；真实 USER 即使正文与摘要提示相同也已换轮。
+        for (int i = boundary + 1; i < resultIndex; i++) {
+            var between = log.get(i);
+            if (between.hasMessage() && !Boolean.TRUE.equals(
+                    between.getMetadata().get(SessionEvent.METADATA_SYNTHETIC))) throw unsafe();
+        }
+        int index = Math.min(boundary, resultIndex) - 1;
         if (index < 0 || !log.get(index).hasToolCalls()) throw unsafe();
         var original = log.get(index);
         Map<String, String> names = new HashMap<>();
