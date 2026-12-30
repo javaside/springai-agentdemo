@@ -26,6 +26,8 @@
 | 会话召回 `conversation_search` | 官方 `SessionRecallTools`（主 agent 工具） | `CodingAgent.submit` 放 `chat_memory_conversation_id` 进 toolContext | [6.2](#62-自动压缩与-compact) / [8.1](#81-内置工具清单) |
 | 会话持久化 / `-c` | `FileSessionRepository` | `SessionEvents`、`ui.HistoryReplay` | [7](#7-会话持久化与恢复) |
 | 会话管理 /resume /fork | `CodeTuiView.openSessionsPanel` | `SessionCatalog`、`CodingAgent.switchContext`、`FileSessionRepository.fork` | [7](#7-会话持久化与恢复) |
+| Agent 预设 `/preset` | `CodeTuiView`、`CodeTuiApplication.presetFlagValue` | `PresetLoader` → `PresetRegistry` → `CodingAgent.capturePreset` → `PresetTurn` | [预设装配](#agent-预设与回合装配) |
+| 通用工具搜索 `/tools` | `CodingAgent.toolStatus` | `ToolSettings` → `ToolDispatch.resolve` → `ToolPlanner.plan` → `McpDiscoveryAdvisor` | [加载与搜索](#通用工具加载与搜索) |
 | 工具体系 | `AgentTools.build` 装饰循环 | `PermissionCallback` → `ToolEventCallback` → `MediaExternalizingCallback` | [8](#8-工具体系) |
 | 生命周期钩子 /hooks | `CodeTuiView.openHooksPanel` | `agent.hooks.HookRegistry`（信任态可运行期翻转） | [8](#8-工具体系) |
 | 权限层 | `PermissionCallback.call` | `permission.PermissionEngine` | [9](#9-权限层) |
@@ -214,7 +216,7 @@ DeepSeek 内部（DeepSeekProvider.chatModel）
 | f | `injectSkill(...)` | `/skill` 手动挂载，正文包成 `<skill_instruction>` 前置 |
 | g | `foldTrailingUserIntoOutbound(...)` | 历史尾部残留 user 时折进出站文本——`SessionMemoryAdvisor.before` 会无条件再追加一条，两条连续 user 被 DeepSeek 400 |
 | h | `registry.activeRequestSelection()` | 单快照，见 [2.2](#22-模型切换与记忆) |
-| i | 组 prompt | MCP 工具**仅非空才** `.tools(...)`（空数组会覆盖 `defaultTools`，内置工具全不可见）；`.system(AGENT_MODEL + PERMISSION_MODE)` 每回合重算 |
+| i | 组 prompt | `capturePreset()` 固定本回合预设与清单，`ToolDispatch.callbacks` 生成要注入的回调；`PromptInputs.render` 使用当前模型、权限和实际可用能力拼装系统提示 |
 | j | `.stream().chatClientResponse()` + 四钩子 | `doOnNext→handleChunk`、`doOnError`、`doOnComplete→handleComplete`、`doOnCancel→trimDanglingToolCalls` |
 | k | `Disposables.composite(reactive, () -> subagentRunner.cancelTurn(turnId))` | Reactor 取消不 interrupt 阻塞在网络 IO 的子 agent 线程 |
 | l | 组装/订阅异常在 defer 体内转 **error 信号**，由 `doOnError` 统一处理（不设外层 catch——保留会双发 `listener.onError`）；registry 快照段等仍**同步抛**给 submit 调用方兜：TUI 由 main 视图段的 `catch (Throwable)`、headless 由 Runner 的 `catch (RuntimeException)` | 异步侧不双发错误事件；同步侧不裸栈炸调用方 |
@@ -367,7 +369,8 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 | `/skill` | `openSkillPicker()`（只列启用项） | — |
 | `/skills` | `openSkillsManager()`（Enter/空格 启停，落 `skills.json`） | 无（切换只是快照替换 + 小文件写入，不摘连接） |
 | `/agents` | `printAgents()` | 无（只读清单） |
-| `/reload` | `reloadSkills()`（技能 + 子 agent 定义 + MCP 配置，最后者仅空闲） | 子 agent 摘要行走 `subagentsSummary()`；MCP 部分忙碌时跳过并提示 |
+| `/preset`、`/tools` | `slashMatches()`、`slashSelection()`、`CodingAgent.toolStatus()` | 预设菜单初始高亮当前项；工具清单按预设和加载状态分组 |
+| `/reload` | 空闲时先 `PresetRegistry.reload()`，再 `reloadSkills()` | 预设解析失败保留旧表并停止；成功后继续重扫技能、子 agent 和 MCP。`tools.json` 不参与热重载 |
 | `/mcp` | `openMcpPicker()`（面板内 `r` 键 = `reloadMcpConfig()`） | 仅空闲 |
 | `/hooks` | `openHooksPanel()`（按事件分组列表；`t` 信任项目层即时生效） | 无（只读列表 + 信任翻转，不摘工具不关连接，任何时候可开，同 `/tasks`） |
 | `/permissions` | `printPermissions()` + `openPermsPanel()` | 无 |
@@ -577,7 +580,25 @@ sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionR
 
 ## 8. 工具体系
 
-装配入口 `AgentTools.build`，产物 `AgentRuntime`（23 字段 record，`client()` = `clients.get(activeProviderId)`）。
+装配入口 `AgentTools.build`，产物 `AgentRuntime`（`client()` = `clients.get(activeProviderId)`）。
+
+### Agent 预设与回合装配
+
+[Agent 预设](guide/agent-presets.md) 是当前助手的工作配置，不是新建对话或委派子任务。读代码时从 `agent/preset/` 开始：
+
+1. `PresetLoader` 解析 [内置定义](../src/main/resources/presets/) 和用户、项目目录中的 Markdown。`AgentPreset` 保存解析后的角色、环境、记忆、技能、委派和工具范围。自定义定义只继承一份内置定义，列表整体替换；允许列表缺省与显式空集合含义不同。
+2. `PresetRegistry` 管理注册、用户选择和项目确认。`--preset` 只覆盖本次启动；项目确认还绑定路径、正文和继承后的有效配置。界面读取 `selectedForDisplay()`，派发前 `current()` 再检查已确认内容。不能用菜单里的高亮代替授权检查。
+3. `CodingAgent.submit` 在手动挂载技能前调用 `capturePreset()`。`PresetTurn` 同时保留角色和本回合工具计划；`AgentTools.systemTemplate`、`PromptInputs.render` 按可用能力生成指引。`contextStats()` 估算当前系统提示时也用同源渲染，不用上次预设倒推。
+4. 预设切换从下一回合生效。后台任务保留入队时的预设与工具上限，出队时再与最新清单求交；切换不能给旧任务追加能力，旧授权也不保证失效服务可以执行。
+
+### 通用工具加载与搜索
+
+`agent/discovery/ToolSettings` 读取用户级 `tools.json`。`ToolDispatch.resolve` 汇集已装饰的内置工具、搜索工具和 MCP 服务快照，`ToolPlanner.plan` 返回直接加载、按需候选、排除三个集合及原因。它接收加载偏好，不根据预设 ID 分支。
+
+- 先排除禁用、隐藏、能力范围外和整工具拒绝项；带参数的规则仍在调用时判断。子任务白名单明确点名的获准工具直接提供。
+- 其余工具依次看预设点名、预设来源、用户单工具、MCP 服务和系统默认值。`dev` 不覆盖工具配置，`minimal` 限定并常驻四个核心工具，`all` 覆盖加载偏好但不扩大权限。
+- `toolSearchTool` 是否可见取决于选择、开关和权限，而非候选数量。已选且空池时直接返回 `[]`；有候选才挂发现 Advisor。未选时不注入搜索入口，也不将延迟工具提升为常驻。
+- `/tools` 看 `ToolDispatch.describe` 输出的分组和原因；`/context` 看 `CodingAgent.toolCosts()` 的当前估算和 `ToolTurn` 记录的实际请求。验证用例见 `ToolSearchWireTest`、`PresetPolicyMatrixTest` 和 `ToolTurnTest`。详见[工具搜索指南](guide/tool-search.md)。
 
 ### 8.1 内置工具清单
 
@@ -601,11 +622,11 @@ sessionExists / forkSession / deleteSession / sessionMessages）。`FileSessionR
 | `conversation_search` | 官方 `SessionRecallTools`（`spring-ai-session`） | 仅主 agent；按关键词搜**全日志**（含被压缩覆盖、已不在活跃视图的事件），`EventQuery` 只匹配消息 text、子串、忽略大小写（只保证 ASCII 字母），tool 结果和摘要事件（synthetic）本身搜不到；从 toolContext 读 `chat_memory_conversation_id`（`CodingAgent.submit` 放入，`SessionMemoryAdvisor` 不写 toolContext）；权限 INTERNAL；「什么时候该想起它」由系统提示词工作方式段的一条纪律提示（`AgentToolsSystemPromptTest` 钉住） |
 
 组装形状：`rawTools` → `ToolCallbacks.from` → 追加 todo/skill/brave → 装饰循环 → `decorated[]` →
-`toolsWithTask = decorated + memory + 6` → `.defaultTools(...)`。
+`toolsWithTask = decorated + memory + 6` → `AgentRuntime.builtinTools()`。这是可选目录，不是每次请求都会发送的工具表。
 **尾部 6 个下标是硬编码相对偏移**，加工具漏改下标不会编译失败，只会让某个工具静默变 null
 （`ToolRegistryCompletenessTest` 双向比对 + `AgentSessionRecallToolTest` 主/子 agent 工具集断言兜底）。
 
-**主 agent 的 MCP 工具不进 `defaultTools`**：`CodingAgent.submit` 每次订阅取 `mcpRegistry.toolsForDispatch(...)` 授权快照，非空才用 `.tools(...)` 注入；含延迟候选时挂 `McpDiscoveryAdvisor`。
+**主 agent 不把内置或 MCP 回调固定到 `defaultTools`**。`CodingAgent.submit` 使用回合快照，通过 `ToolDispatch.callbacks` 生成 `.tools(...)` 的参数。搜索入口在 `ToolDispatch.resolve` 加入目录，不在 `toolsWithTask` 数组内。
 子 agent 经 `SubagentRunner.effectiveTools` 拼接。子 agent 拿到的 `decoratedList` **不含**
 记忆工具与上表标「仅主 agent」的 6 个，因此不能递归 fan-out。
 
@@ -868,18 +889,18 @@ MCP 工具在 `ToolRegistry` 里**永远是 UNKNOWN**，判定目标是整串入
 新用户回合 内置 + 文档工具 + toolSearchTool（按当前配置重新取快照）
 ```
 
-1. `McpRegistry.toolGroups()` 只复制启用、非隐藏且已有工具的服务。`authorizedGroups()` 排除无条件拒绝项，`toolsForDispatch` 再按子任务授权过滤；`Deferred` 只是派发快照，不是可调用的搜索工具。没有候选就不挂发现 Advisor。
-2. `McpDiscoveryAdvisor` 扩展官方 `ToolSearchToolCallingAdvisor`。初始化只给父类延迟候选，常驻回调留在请求上下文；每轮由父类解析搜索引用、选择当前回调，再补回常驻项。同批猜名不能提前执行。非 JSON 的搜索拒绝或错误文本只从引用解析视图剔除，模型仍收到原始调用 ID 和错误。
-3. `Names` 保留完整注册名，向 Lucene 提供分词后的操作和服务名。完整注册名直达，完整服务名限定来源，短名优先；非精确搜索按配置使用 Lucene、官方 `VectorToolIndex` 或两榜 RRF 融合，最多返回五个名称。`SemanticSearch.Scope` 首次需要时才建 `SimpleVectorStore`；`ToolEmbeddingModel` 按批请求，只缓存文本向量，不缓存授权决定。
-4. 主回合复用注册表上的 Advisor，按会话隔离索引；子任务 `newDispatch()` 使用新 Advisor 与独立作用域，在 `finally` 关闭。主子共享向量客户端、计算缓存及最近状态。索引复用不代表模型已看到上次命中的工具。搜索入口对模型名为 `toolSearchTool`，对本地权限和 Hooks 名为 `ToolSearch`；目标回调沿用原装饰链。
-5. `CodingAgent.toolCosts()` 单列当前配置的定义成本；`searchStatus()` 只读最近状态。`/context` 的候选估算不并入状态栏占比或压缩阈值。配置与数据传输边界见 [MCP 指南](guide/mcp.md)，可复跑对照见[路线图](../ROADMAP.md)。
+1. `McpRegistry.toolGroups()` 只复制启用、非隐藏且已有工具的服务。`ToolDispatch.resolve` 汇合各来源，按[统一加载规则](#通用工具加载与搜索)形成派发清单。`Deferred` 仅携带候选和授权检查，不直接执行检索。
+2. `McpDiscoveryAdvisor` 扩展官方 `ToolSearchToolCallingAdvisor`。父类只索引候选，每轮选择后补回常驻项。同批猜名不能提前执行。非 JSON 错误只从引用解析视图剔除，模型仍收到原始调用 ID 和错误。
+3. `Names` 保留完整注册名，向 Lucene 提供分词后的操作和服务名。非精确搜索按配置使用 Lucene、`VectorToolIndex` 或 RRF 融合。`toolSearch.maxResults` 默认 5，主子派发均传递配置上限。`SemanticSearch.Scope` 首次需要时才建 `SimpleVectorStore`。
+4. `McpDiscoveryAdvisor.Factory` 为各派发创建独立索引。主回合在流终止时释放，子任务在 `finally` 关闭；语义服务状态、冷却和文本向量缓存共享，授权集合不共享。模型侧名称 `toolSearchTool` 对应权限和 Hooks 名称 `ToolSearch`。返回命中、追加定义和执行时均需防止失效回调被复用。
+5. `CodingAgent.toolCosts()` 估算当前清单，`searchStatus()` 仅在搜索可用时返回状态。`/context` 的候选估算不并入状态栏占比或压缩阈值。配置与数据传输边界见[工具搜索指南](guide/tool-search.md)，历史实验见[路线图](../ROADMAP.md)。
 
 ### 10.2 启动与 reload 共用的后台并行连接
 
 `connectInBackground(条目集合)`：`min(n,8)` daemon 线程池、`runAsync` **刻意不 join**、立即返回
 （启动入口 `connectEnabledInParallel` 与 reload 都调它，连接池收进 `connectPools` 列表——
 reload 与启动重叠时 close 能一并 shutdownNow）。可以不等的依据是主 agent 每回合重新快照
-`toolsForDispatch(...)`；而等它连完的代价是实测的（一个远程 server 5~8 秒，那几秒屏幕是空的）。
+`ToolDispatch.resolve(...)` 所需的服务目录；而等它连完的代价是实测的（一个远程 server 5~8 秒，那几秒屏幕是空的）。
 
 `publishStartupResult` 是唯一发布点，**丢弃检查都在 `synchronized(this)` 内**，分两层：
 普适两道（`writebackOrphaned`：`closed` 为真 → 当场 `closeQuietly` 不写回，不查就是漏孤儿
@@ -990,8 +1011,8 @@ delegate 的技能表里也没有它（模型侧零残留，上下文随之下�
 `file:` 能力从此有了调用方）。坏文件（IO/解析抛/缺 name/缺 description）只跳过该文件并记 warnings，
 不炸整体；层目录不存在静默跳过。
 
-**热重载**：`Task` / `ParallelTasks` 的描述 roster 与路由 map 都烘焙在 `SubagentTool` 实例里，经
-`.defaultTools` 进 ChatClient 后无法增删，故挂的是 `ReloadableSubagentTool` 代理（同 `ReloadableSkillTool`
+**热重载**：`Task` / `ParallelTasks` 的描述 roster 与路由 map 都保存在 `SubagentTool` 实例里。
+为保留目录中已装饰的回调，使用 `ReloadableSubagentTool` 代理（同 `ReloadableSkillTool`
 论证：引擎每次请求现调 `getToolDefinition()`，原子换 delegate 即换 roster + 路由，无需重建 ChatClient；
 装饰链包在代理外层且只包一次）。`SubagentReloader.reload()` **单次** `SubagentCatalog.load` 喂双代理
 （Task 与 ParallelTasks 必须出自同一快照，否则出现「Task 认识 x 而 ParallelTasks 不认识」的双快照分歧）；
@@ -1007,7 +1028,7 @@ delegate 的技能表里也没有它（模型侧零残留，上下文随之下�
 内置四个的工具约束：`general-purpose` deny `AskUserQuestionTool, TodoWrite`（前者无问询，后者内容被 UI 丢弃）；
 `explore` / `plan` allow `Read, Grep, Glob`；`bash` allow `Bash, BashOutput, KillShell`。
 
-**工具集隔离**：`effectiveTools(spec)` 合并内置工具与 `mcpRegistry.toolsForDispatch(...)`，再执行 `filterTools`。每次派发重取快照；先按注册名应用 allow/deny，再构造延迟候选，不能只过滤搜索入口。非空 allow 点名的工具直接提供，`hidden` 和 deny 优先。详见[从派发快照到实际请求](#从派发快照到实际请求)。
+**工具集隔离**：生产路径由 `SubagentRunner.planFor` 将预设范围与子任务 allow/deny 取交集，再交给 `ToolDispatch.resolve`。非空 allow 点名的获准工具直接提供，`hidden` 和 deny 优先。后台任务通过 `ToolDispatch.intersect` 对照入队和出队两份清单，同名重连不能沿用旧回调授权。详见[从派发快照到实际请求](#从派发快照到实际请求)。
 
 **系统提示**每次派发现拼：`spec.systemPrompt()` + `AGENTS.md` 项目指令 +
 `PermissionModePrompt.forSubagent(modeSupplier.get())`（仅 PLAN 非空）+ 恒定 `ARTIFACT_GUIDANCE`。

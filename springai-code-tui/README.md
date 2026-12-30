@@ -2,7 +2,9 @@
 
 基于 Spring AI 2.0 和 [TamboUI](https://github.com/tamboui/tamboui) 的命令行编码智能体。它可以在终端中读写代码、运行命令、调用子 agent，并支持 DeepSeek、智谱 GLM、通义千问、Anthropic、OpenAI、Google Gemini 和 OpenCode Go。
 
-## 两份使用指南（开发分支）
+## Agent 预设与工具搜索
+
+从 v1.36.1 升级：开发预设（`dev`）默认让内置工具常驻、MCP 工具按需加载。想让某个服务常驻，在 `mcp.json` 中为它设置 `"exposure": "direct"`，空闲时执行 `/reload`。想让全部获准工具常驻，用 `/preset all`，不用改配置文件。
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
@@ -302,5 +304,4 @@ mvn -pl springai-code-tui -am clean package -Pdist
 | [interjection.md](docs/guide/interjection.md) | 回合中插话的用法和消息位置 |
 | [reference.md](docs/guide/reference.md) | 按键、斜杠命令和已知限制 |
 
-面向改代码的读者另有一份 [implementation-map.md](docs/implementation-map.md)：按功能列出「入口 → 关键类 → 实现要点」，
-以及各处顺序约束和设计取舍的来由。
+阅读源码时，可在仓库中打开 `springai-code-tui/docs/implementation-map.md`，按功能查找入口、关键类和设计取舍。这份开发索引不随运行包分发。
