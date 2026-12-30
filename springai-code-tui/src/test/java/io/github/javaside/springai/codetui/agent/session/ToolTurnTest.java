@@ -30,6 +30,15 @@ class ToolTurnTest {
             public String call(String input) { throw new AssertionError(); }
         };
     }
+    @Test void emptyPoolStillPaysForSelectedSearch() {
+        var turn = new ToolTurn(String::length);
+        turn.request(List.of(tool("toolSearchTool")));
+        turn.started("ToolSearch");
+        var stats = turn.snapshot("完成");
+        assertEquals(0, stats.pool());
+        assertEquals(1, stats.searches());
+        assertEquals(17, stats.onDemandTokens());
+    }
     @Test void countsDifferentStagesAndDeductsSearchFromEveryRequest() {
         var turn = new ToolTurn(String::length);
         var a = tool("a");

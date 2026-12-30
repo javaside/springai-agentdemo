@@ -167,7 +167,7 @@ public final class PermissionCallback implements ToolCallback {
 
     @Override
     public String call(String toolInput, ToolContext toolContext) {
-        String name = delegate.getToolDefinition().name();
+        String name = io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.policyName(delegate.getToolDefinition().name());
         PermissionDecision decision = engine.decide(name, toolInput);   // 契约：永不抛，出错失败关闭成 ASK
 
         if (decision.behavior() == PermissionBehavior.ALLOW) {

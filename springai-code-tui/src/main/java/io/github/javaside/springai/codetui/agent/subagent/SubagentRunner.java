@@ -812,7 +812,9 @@ public final class SubagentRunner implements UiChangeSource {
     }
 
     private static boolean allowed(SubagentSpec spec, String name) {
-        return (spec.allowTools().isEmpty() || spec.allowTools().contains(name)) && !spec.denyTools().contains(name);
+        String policy = io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.policyName(name);
+        return (spec.allowTools().isEmpty() || spec.allowTools().contains(name) || spec.allowTools().contains(policy))
+                && !spec.denyTools().contains(name) && !spec.denyTools().contains(policy);
     }
 
     /** 一次批量委派中的单个子任务：路由后的 spec + 该子任务的 prompt/description。

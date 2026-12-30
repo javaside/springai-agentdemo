@@ -23,6 +23,7 @@ public final class ToolDispatch {
     private final HookRegistry hooks;
     private final ToolSettings settings;
     private final McpDiscoveryAdvisor.Factory discovery;
+    private final ToolCallback searchTool;
     private final Preferences defaults;
 
     public ToolDispatch(Path root, McpRegistry mcp, PermissionEngine engine, AgentListener listener, HookRegistry hooks) {
@@ -40,6 +41,7 @@ public final class ToolDispatch {
         var config = new HashMap<>(environment);
         config.put("CODETUI_TOOL_SEARCH_STRATEGY", settings.strategy());
         discovery = new McpDiscoveryAdvisor.Factory(settings.enabled() ? config : Map.of(), settings.maxResults());
+        try (var definition = discovery.open()) { searchTool = definition.emptySearch(); }
         // 未选择加载策略的旧用户保持原行为，显式使用新配置后按来源默认值解析。
         defaults = new Preferences(java.nio.file.Files.notExists(file) ? Map.of(Origin.MCP, Mode.DIRECT) : Map.of(), Map.of());
     }
@@ -50,11 +52,13 @@ public final class ToolDispatch {
         if (preferences.sources().isEmpty() && preferences.named().isEmpty()) preferences = defaults;
         var entries = new ArrayList<Entry>();
         for (var tool : tools) entries.add(new Entry(tool, Origin.BUILTIN, "", Mode.AUTO));
+        entries.add(new Entry(new PermissionCallback(new ToolEventCallback(searchTool, listener, null, hooks), engine, listener),
+                Origin.BUILTIN, "", Mode.AUTO));
         if (mcp != null) for (var group : mcp.toolGroups()) {
             for (var tool : group.tools()) entries.add(new Entry(tool, Origin.MCP, group.name(), Mode.valueOf(group.exposure().name())));
         }
         var denied = engine.effectiveRules().stream().filter(r -> r.behavior() == PermissionBehavior.DENY && r.pattern() == null).toList();
-        return plan(entries, new Scope(allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root))), named), settings, preferences);
+        return plan(entries, new Scope(allowed.and(n -> denied.stream().noneMatch(r -> r.matches(n, "", false, root) || r.matches(policyName(n), "", false, root))), named), settings, preferences);
     }
     /** 排队时冻结可见上限；出队时只允许收窄，同名重连也不是同一个授权对象。 */
     public Plan intersect(Plan queued, Plan latest) {
@@ -118,10 +122,13 @@ public final class ToolDispatch {
     }
     public List<ToolCallback> callbacks(Plan plan) {
         List<ToolCallback> result = new ArrayList<>();
-        for (var entry : plan.direct()) result.add(guarded(entry));
-        if (!plan.candidates().isEmpty()) {
+        for (var entry : plan.direct()) {
+            if (!entry.name().equals(SEARCH) || plan.candidates().isEmpty()) {
+                result.add(guarded(entry));
+                continue;
+            }
             Map<String,String> owners = new HashMap<>();
-            for (var entry : plan.candidates()) owners.put(entry.name(), entry.owner());
+            for (var candidate : plan.candidates()) owners.put(candidate.name(), candidate.owner());
             try (var definition = advisor()) {
                 result.add(definition.deferred(plan.candidates().stream().map(this::guarded).toList(), owners,
                         raw -> new PermissionCallback(new ToolEventCallback(raw, listener, null, hooks), engine, listener),

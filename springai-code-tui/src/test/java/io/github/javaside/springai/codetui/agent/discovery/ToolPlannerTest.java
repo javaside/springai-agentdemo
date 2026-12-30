@@ -15,15 +15,29 @@ class ToolPlannerTest {
         public String call(String input) { throw new AssertionError(); }
     }, Origin.BUILTIN, "", Mode.AUTO);
     private final Preferences minimal = new Preferences(Map.of(), Map.of("Grep", Mode.DEFERRED));
+    private final Entry search = new Entry(new io.github.javaside.springai.codetui.agent.tools.RenamedToolCallback(
+            grep.callback(), SEARCH, null), Origin.BUILTIN, "", Mode.AUTO);
+    @Test void noImplicitEntryAndNoSelfDiscovery() {
+        var all = new Scope(n -> true, false);
+        var absent = plan(List.of(grep), all, ToolSettings.defaults(), minimal);
+        assertEquals(List.of(grep), absent.excluded());
+        assertTrue(absent.direct().isEmpty());
+        var hidden = resolve(true,true,false,Map.of(SEARCH,Mode.HIDDEN));
+        assertTrue(hidden.direct().isEmpty());
+        assertTrue(hidden.candidates().isEmpty());
+        var selected = resolve(true,true,false,Map.of(SEARCH,Mode.DEFERRED));
+        assertEquals(List.of(search),selected.direct());
+        assertEquals(List.of(grep),selected.candidates());
+    }
     private Plan resolve(boolean enabled, boolean allowed, boolean named, Map<String,Mode> rules) {
-        return plan(List.of(grep), new Scope(n -> allowed || !n.equals("ToolSearch"), named),
+        return plan(List.of(grep, search), new Scope(n -> allowed || !n.equals(SEARCH), named),
                 new ToolSettings(enabled, "lucene", 5, rules), minimal);
     }
     @Test void noImplicitPromotionWhenSearchDenied() {
         assertEquals(List.of(grep), resolve(true,true,false,Map.of()).candidates());
-        assertEquals(List.of(grep), resolve(false,true,false,Map.of()).direct());
-        assertEquals(List.of(grep), resolve(false,false,false,Map.of()).excluded());
-        assertEquals(List.of(grep), resolve(false,true,false,Map.of("Grep",Mode.DEFERRED)).excluded());
+        assertTrue(resolve(false,true,false,Map.of()).direct().isEmpty());
+        assertEquals(List.of(grep, search), resolve(false,false,false,Map.of()).excluded());
+        assertEquals(List.of(grep, search), resolve(false,true,false,Map.of("Grep",Mode.DEFERRED)).excluded());
         assertEquals(List.of(grep), resolve(true,false,true,Map.of()).direct());
         assertEquals(List.of(grep), resolve(true,true,true,Map.of("Grep",Mode.HIDDEN)).excluded());
     }

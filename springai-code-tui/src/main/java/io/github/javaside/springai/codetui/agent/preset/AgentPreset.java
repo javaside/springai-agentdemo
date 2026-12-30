@@ -14,7 +14,6 @@ public record AgentPreset(String id, String name, String description, int order,
         public boolean active() { return enabled && include.map(s -> !s.isEmpty()).orElse(true); }
     }
     public boolean allows(String name) {
-        if (name.equals("ToolSearch")) return true;
         if (!tools.permits(name) || exclude.contains(name)) return false;
         return switch (name) {
             case "MemoryCreate", "MemoryView", "MemoryDelete", "MemoryRename", "MemoryInsert", "MemoryStrReplace" -> memory;

@@ -39,15 +39,19 @@ class PresetPolicyMatrixTest {
             }
             public String call(String input) { throw new AssertionError("装配不得执行工具"); }
         }, mcp ? Origin.MCP : Origin.BUILTIN, mcp ? "test" : "", Mode.AUTO);
-        var scope = new Scope(n -> n.equals("ToolSearch") ? allowed : preset.allows(n), false);
-        var result = plan(List.of(entry), scope, new ToolSettings(enabled, "lucene", 5, Map.of(name, rule)), preset.preferences());
+        var search = new Entry(new io.github.javaside.springai.codetui.agent.tools.RenamedToolCallback(
+                entry.callback(), SEARCH, null), Origin.BUILTIN, "", Mode.AUTO);
+        var scope = new Scope(n -> preset.allows(n) && (!n.equals(SEARCH) || allowed), false);
+        var result = plan(List.of(entry, search), scope, new ToolSettings(enabled, "lucene", 5, Map.of(name, rule)), preset.preferences());
         boolean minimal = id.equals("minimal");
-        boolean delayed = rule == Mode.DEFERRED || rule == Mode.AUTO && (mcp ? !id.equals("all") : minimal && !name.equals("Read"));
-        boolean excluded = rule == Mode.HIDDEN || minimal && name.equals("MemoryView")
-                || delayed && (!allowed || !enabled && rule == Mode.DEFERRED);
-        assertEquals(excluded ? List.of(entry) : List.of(), result.excluded());
-        assertEquals(!excluded && delayed && enabled ? List.of(entry) : List.of(), result.candidates());
-        assertEquals(!excluded && (!delayed || !enabled) ? List.of(entry) : List.of(), result.direct());
+        boolean delayed = rule == Mode.DEFERRED || rule == Mode.AUTO && mcp && id.equals("dev");
+        boolean excluded = rule == Mode.HIDDEN || minimal && !name.equals("Read")
+                || delayed && (minimal || !allowed || !enabled);
+        assertEquals(!minimal && allowed && enabled, result.direct().contains(search));
+        assertFalse(result.candidates().contains(search));
+        assertEquals(excluded, result.excluded().contains(entry));
+        assertEquals(!excluded && delayed && enabled, result.candidates().contains(entry));
+        assertEquals(!excluded && (!delayed || !enabled), result.direct().contains(entry));
     }
 
     @ParameterizedTest @ValueSource(strings = {"id: dup", "unknown: true", "extends: teacher", "memory: null",

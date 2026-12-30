@@ -7,6 +7,9 @@ import org.springframework.ai.tool.ToolCallback;
 /** 只解析本次派发的可见范围，绝不执行回调。 */
 public final class ToolPlanner {
     private ToolPlanner() {}
+    public static final String SEARCH = "toolSearchTool";
+    public static final String SEARCH_POLICY = "ToolSearch";
+    public static String policyName(String name) { return SEARCH.equals(name) ? SEARCH_POLICY : name; }
     public enum Mode { AUTO, DIRECT, DEFERRED, HIDDEN }
     public enum Origin { BUILTIN, MCP, EXTENSION }
     public record Entry(ToolCallback callback, Origin origin, String owner, Mode service) {
@@ -32,16 +35,24 @@ public final class ToolPlanner {
     public static Plan plan(List<Entry> entries, Scope scope, ToolSettings settings, Preferences prefs) {
         List<Entry> direct = new ArrayList<>(), deferred = new ArrayList<>(), excluded = new ArrayList<>();
         Map<String,String> reasons = new LinkedHashMap<>();
-        boolean search = scope.allowed.test("ToolSearch");
+        // 注册与选择先于候选分组。搜索入口不能把自己放进检索池。
+        boolean selected = entries.stream().anyMatch(e -> e.name().equals(SEARCH)) && scope.allowed.test(SEARCH)
+                && settings.tools().get(SEARCH) != Mode.HIDDEN;
+        boolean search = selected && settings.enabled();
         for (var entry : entries) {
             String name = entry.name();
-            if (reasons.containsKey(name) || name.equals("ToolSearch") || name.equals("toolSearchTool")) {
+            if (reasons.containsKey(name) || name.equals(SEARCH_POLICY) || name.equals(SEARCH) && entry.origin != Origin.BUILTIN) {
                 throw new IllegalArgumentException("工具注册名冲突: " + name);
             }
             Mode rule = settings.tools().getOrDefault(name, Mode.AUTO);
             if (!scope.allowed.test(name) || entry.service == Mode.HIDDEN || rule == Mode.HIDDEN) {
                 excluded.add(entry);
                 reasons.put(name, "能力范围或隐藏规则");
+                continue;
+            }
+            if (name.equals(SEARCH)) {
+                (search ? direct : excluded).add(entry);
+                reasons.put(name, search ? "内置工具" : "搜索关闭");
                 continue;
             }
             if (scope.explicitlySelected) {
@@ -58,14 +69,10 @@ public final class ToolPlanner {
                 rule = prefs.named.getOrDefault(name, prefs.sources.getOrDefault(entry.origin, fallback));
             }
             if (rule == Mode.DIRECT) direct.add(entry);
-            else if (rule != Mode.DEFERRED || !search) {
-                excluded.add(entry);
-                reason += "，不可发现";
-            } else if (settings.enabled()) deferred.add(entry);
+            else if (rule == Mode.DEFERRED && search) deferred.add(entry);
             else {
-                // 主动关闭搜索只能回退默认偏好，不能把明确延迟的工具静默暴露。
-                (explicit ? excluded : direct).add(entry);
-                reason += "，搜索关闭";
+                excluded.add(entry);
+                reason += settings.enabled() ? "，不可发现" : "，搜索关闭";
             }
             reasons.put(name, reason);
         }

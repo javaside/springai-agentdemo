@@ -202,13 +202,9 @@ public final class CodingAgent implements SubmitHandler {
             for (boolean deferred : List.of(false, true)) {
                 var groups = new java.util.LinkedHashMap<String,List<ToolCallback>>();
                 for (var entry : deferred ? plan.candidates() : plan.direct()) {
-                    String key = entry.owner().isEmpty() ? "内置" : "MCP " + entry.owner();
+                    String key = entry.name().equals(io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.SEARCH)
+                            ? entry.name() : entry.owner().isEmpty() ? "内置" : "MCP " + entry.owner();
                     groups.computeIfAbsent(key, k -> new java.util.ArrayList<>()).add(entry.callback());
-                }
-                if (deferred && !groups.isEmpty()) {
-                    var callbacks = dispatch.callbacks(plan);
-                    var definition = callbacks.get(callbacks.size() - 1).getToolDefinition();
-                    rows.add(new ToolCost(definition.name(), 1, ToolCost.definitionTokens(definition, tokenCountEstimator::estimate)));
                 }
                 groups.forEach((key, tools) -> {
                     var cost = ToolCost.estimate(key, tools, tokenCountEstimator::estimate);

@@ -90,6 +90,15 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor impl
     public McpDiscoveryAdvisor newDispatch() { return new Builder(index.settings, index.maxResults).build(); }
     public String status() { return index.settings.status(); }
     ToolDefinition definition() { return searchDefinition; }
+    /** 没有候选也提供相同的输入契约；不建立索引、不触发向量请求。 */
+    public ToolCallback emptySearch() {
+        var definition = searchDefinition;
+        return new ToolCallback() {
+            public ToolDefinition getToolDefinition() { return definition; }
+            public String call(String input) { return "[]"; }
+            public String call(String input, org.springframework.ai.chat.model.ToolContext context) { return "[]"; }
+        };
+    }
     public void close() {
         try { index.delegate.close(); }
         catch (java.io.IOException error) {

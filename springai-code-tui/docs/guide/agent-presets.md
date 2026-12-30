@@ -36,7 +36,7 @@ Windows 使用 `bin\code-tui.cmd --preset minimal`。`--preset=all` 也可用。
 
 | 内置预设 | 默认直接提供的工具 | 环境与记忆 |
 | --- | --- | --- |
-| `minimal` 极简 | Read、Write、Edit、Bash。其他已启用工具默认按需 | 简短环境，不注入 Git 状态，关闭持久记忆和历史召回 |
+| `minimal` 极简 | 只启用 Read、Write、Edit、Bash；不含搜索入口、技能、子任务或 MCP | 简短环境，不注入 Git 状态，关闭持久记忆和历史召回 |
 | `dev` 开发（默认） | 全部可用内置工具。显式选择后 MCP、扩展工具默认按需 | 完整环境、Git 状态、持久记忆和历史召回 |
 | `all` 所有 | 所有可用工具默认直接提供 | 同开发 |
 
@@ -65,7 +65,7 @@ description: 用最小示例解释 Java 概念
 
 ### Java 开发：保留轻量上下文，常驻六个编码工具
 
-保存为 `java-dev.md`，执行 `/reload`、`/preset java-dev`。需要记住长期偏好，但不需要从历史事件中召回内容时，可以分别设置两个记忆开关。
+保存为 `java-dev.md`，执行 `/reload`、`/preset java-dev`。此示例继承极简预设，额外启用 Grep、Glob，不启用工具搜索。
 
 ```markdown
 ---
@@ -75,18 +75,32 @@ extends: minimal
 order: 10
 context:
   gitStatus: true
-memory:
-  enabled: true
-  recall: false
 tools:
-  exposure:
-    direct: [Read, Write, Edit, Bash, Grep, Glob]
+  include: [Read, Write, Edit, Bash, Grep, Glob]
 ---
 优先沿用项目现有的 Java 版本和构建工具。
 修改后运行受影响模块的测试，说明验证范围和未验证项。
 ```
 
 这里必须列全六个工具。只写 `[Grep, Glob]` 会**替换**父预设的四项列表，而不是在它后面增加两项。
+
+### 四个核心工具加搜索入口
+
+`dev` 和 `all` 默认选中全部内置工具，因此也包含 `toolSearchTool`。`minimal` 只选四个。要在极简基础上提供搜索入口并按需发现 Grep，保存以下预设：
+
+```markdown
+---
+id: light-search
+name: 轻量搜索
+extends: minimal
+tools:
+  include: [Read, Write, Edit, Bash, toolSearchTool, Grep]
+  exposure:
+    deferred: [Grep]
+---
+```
+
+首包是四个核心工具加 `toolSearchTool`。若从允许列表移除 Grep，搜索工具仍在，查询返回空列表。若移除 `toolSearchTool`，Grep 不会自动变成常驻。选择入口本身不会扩大允许范围。
 
 ### 代码审查：缩小工具范围，不委派任务
 
@@ -154,6 +168,6 @@ tools:
 | --- | --- |
 | 新文件没有出现在补全中 | 检查目录、`.md` 后缀、两条分隔线和唯一 ID，然后在空闲时 `/reload` |
 | 重载失败 | 查看报错文件，检查字段类型、重复键、继承和两种加载列表冲突。重载失败保留上次有效列表 |
-| 已选极简仍有额外常驻工具 | 查 `/tools` 的规则来源；显式规则优先，主动关闭搜索也可能使普通延迟偏好回到常驻 |
+| 已选极简仍有额外常驻工具 | 查 `/context` 确认当前预设，检查是否用自定义 `include` 替换了极简的四项列表 |
 | 明明启用了技能或子任务却无法使用 | 同时检查能力开关、允许列表、Skill 或 Task 工具范围以及权限。列表不会安装技能或创建子 Agent |
 | 只想换工具加载方式 | 不必创建预设，直接配置 [tools.json](tool-search.md#配置参考) 并重启 |

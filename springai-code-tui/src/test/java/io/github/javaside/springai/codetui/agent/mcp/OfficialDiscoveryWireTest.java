@@ -51,7 +51,8 @@ class OfficialDiscoveryWireTest {
             var old = new PermissionCallback(ToolSearchLoopTest.target(TARGET, oldCalls), engine, (turn, req) -> pending.complete(req));
             registry.addConnectedForTest("demo", List.of(old));
             var dispatch = new io.github.javaside.springai.codetui.agent.discovery.ToolDispatch(root, registry, engine, listener, null);
-            var callback = dispatch.callbacks(dispatch.resolve(List.of(), n -> true, false)).get(0);
+            var callback = dispatch.callbacks(dispatch.resolve(List.of(), n -> true, false)).stream()
+                    .filter(t -> t.getToolDefinition().name().equals(TARGET)).findFirst().orElseThrow();
             var call = worker.submit(() -> callback.call("{}"));
             var approval = pending.get(5, java.util.concurrent.TimeUnit.SECONDS);
             registry.addConnectedForTest("demo", List.of(ToolSearchLoopTest.target(TARGET, newCalls)));

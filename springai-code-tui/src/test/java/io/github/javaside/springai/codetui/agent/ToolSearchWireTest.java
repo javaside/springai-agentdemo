@@ -157,6 +157,12 @@ class ToolSearchWireTest {
                     assertEquals("ok", runner.run(child, "new", "new", 3L));
                     assertTrue(requests.get(8).contains("Write"));
                 } finally { release.countDown(); runner.shutdownBackground(); }
+                agent.presets().select("minimal",false);
+                agent.submit("minimal");
+                for (int j = 0; j < 1000 && listener.errors.isEmpty() && listener.completed.isEmpty(); j++) Thread.sleep(10);
+                assertTrue(listener.errors.isEmpty());
+                assertEquals(List.of("Bash", "Edit", "Read", "Write"), requests.get(9).stream().sorted().toList());
+                assertFalse(agent.toolStatus().toString().contains(entry));
                 agent.presets().select("dev",false);
                 agent.bindBuiltinTools(rt.builtinTools().stream().filter(t -> !t.getToolDefinition().name().equals("Skill")).toList());
                 agent.submit("test", "blocked");
@@ -185,7 +191,13 @@ class ToolSearchWireTest {
             var deny = new SubagentSpec("x", "x", "x", List.of(), List.of(NAME), null, List.of());
             assertFalse(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(deny)));
             assertEquals("ok", rt.subagentRunner().run(deny, "no tools", "deny", 2L));
-            assertFalse(requests.get(5).contains(entry));
+            assertEquals(1, Collections.frequency(requests.get(5), entry));
+            var emptySearch = rt.subagentRunner().effectiveTools(deny).stream()
+                    .filter(t -> t.getToolDefinition().name().equals(entry)).findFirst().orElseThrow();
+            assertEquals("[]", emptySearch.call("{\"query\":\"demo\"}"));
+            var noSearch = new SubagentSpec("x", "x", "x", List.of(), List.of(entry), null, List.of());
+            assertTrue(rt.subagentRunner().effectiveTools(noSearch).stream().noneMatch(t ->
+                    Set.of(NAME, entry).contains(t.getToolDefinition().name())));
             assertFalse(requests.get(5).contains(NAME));
             var stale = rt.subagentRunner().effectiveTools(named).get(0);
             assertFalse(agent.toolStatus().toString().contains("mcp__secret__demo"));
@@ -194,13 +206,14 @@ class ToolSearchWireTest {
             var pending = rt.subagentRunner().effectiveTools(open);
             mcp.reload(List.of());
             assertTrue(McpDiscoveryAdvisor.required(pending));
-            assertFalse(agent.toolCosts().stream().anyMatch(c -> c.source().equals(entry)));
+            assertEquals(1, agent.toolCosts().stream().filter(c -> c.source().equals(entry)).count());
             agent.submit("no mcp");
             for (int j = 0; j < 2000 && listener.errors.isEmpty() && listener.completed.isEmpty(); j++) Thread.sleep(10);
             assertTrue(listener.errors.isEmpty());
             assertFalse(listener.completed.isEmpty());
             assertTrue(requests.get(6).contains("Read"));
-            assertFalse(requests.get(6).contains(entry));
+            assertEquals(1, Collections.frequency(requests.get(6), entry));
+            assertTrue(agent.toolStatus().stream().anyMatch(s -> s.contains(entry)));
             assertFalse(requests.get(6).contains(NAME));
             var implicit = Files.writeString(root.resolve("implicit.json"), "{\"mcpServers\":{\"legacy\":{\"command\":\"echo\",\"enabled\":false}}}");
             mcp.reload(McpConfigLoader.loadAll(null, implicit));
