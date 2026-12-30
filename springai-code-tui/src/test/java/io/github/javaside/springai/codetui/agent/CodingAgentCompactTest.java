@@ -64,6 +64,19 @@ class CodingAgentCompactTest {
     }
 
     @Test
+    void unchangedIsNotASummaryFailureAndCancellationEscapes() {
+        var listener = new OrderRecordingListener();
+        var fake = new FakeSessionService();
+        var agent = new CodingAgent(dummyChatClient(), listener, "sess-1", new AtomicLong(), fake,
+                r -> CompactionResult.unchanged(), null);
+        agent.runCompaction();
+        assertEquals(List.of("started:manual", "failed:无需压缩：没有可归档的完整轮次"), listener.events);
+        fake.failBeforeStrategy = new java.util.concurrent.CancellationException("取消");
+        org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.CancellationException.class, agent::runCompaction);
+        assertEquals("failed:取消", listener.events.get(3));
+    }
+
+    @Test
     void runCompaction_forcesCompaction_andReportsFinishedExactlyOnce() {
         OrderRecordingListener listener = new OrderRecordingListener();
         // 官方 2.1.0 六参：旧三参 (compacted, archived, tokens) → covered←archived、preserved←compacted（此处为空）、

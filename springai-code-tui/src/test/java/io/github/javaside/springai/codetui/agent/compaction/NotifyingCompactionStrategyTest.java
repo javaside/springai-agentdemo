@@ -7,6 +7,18 @@ import org.springframework.ai.session.compaction.CompactionRequest;
 import org.springframework.ai.session.compaction.CompactionResult;
 import org.springframework.ai.session.compaction.CompactionStrategy;
 
+import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
+import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest.ExpectedLog;
+import org.springframework.ai.session.*;
+import org.springframework.ai.session.advisor.SessionMemoryAdvisor;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.*;
+import org.springframework.ai.chat.model.*;
+import org.springframework.ai.chat.prompt.Prompt;
+import reactor.core.publisher.Flux;
+import java.nio.file.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -15,11 +27,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** NotifyingCompactionStrategy：成功路径发 started→finished（转发 result 的计数），失败路径发 started→failed 并重抛。 */
+/** 策略不提前报成功；预检入口等仓库提交后再报，失败时不重复通知。 */
 class NotifyingCompactionStrategyTest {
 
     /** 只记录压缩三事件的最小 listener，其余接缝方法留空。 */
     private static final class CapturingListener implements AgentListener {
+        final AtomicInteger successes = new AtomicInteger();
         String startedReason;
         int finishedRemoved = -1, finishedSaved = -1;
         String failedMessage;
@@ -36,13 +49,67 @@ class NotifyingCompactionStrategyTest {
         @Override public void onQuestionAsked(long turnId, AskRequest request) { }
         @Override public void onCompactionStarted(String reason) { startedReason = reason; }
         @Override public void onCompactionFinished(int eventsRemoved, int tokensSaved) {
+            successes.incrementAndGet();
             finishedRemoved = eventsRemoved; finishedSaved = tokensSaved;
         }
         @Override public void onCompactionFailed(String message) { failedMessage = message; }
     }
 
     @Test
-    void success_firesStartedThenFinished_withResultCounts() {
+    void failedWriteNeverNotifiesSuccess(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        var repo = new FileSessionRepository(dir);
+        var sessions = DefaultSessionService.builder().sessionRepository(repo).build();
+        sessions.create(CreateSessionRequest.builder().id("s").build());
+        for (String text : List.of("old", "new")) {
+            sessions.appendEvent(SessionEvent.builder().sessionId("s").message(new UserMessage(text)).build());
+        }
+        var listener = new CapturingListener();
+        var successes = listener.successes;
+        var main = new AtomicInteger();
+        ChatModel model = new ChatModel() {
+            @Override public ChatResponse call(Prompt prompt) { throw new AssertionError(); }
+            @Override public Flux<ChatResponse> stream(Prompt prompt) { main.incrementAndGet(); return Flux.empty(); }
+        };
+        var mode = new AtomicReference<>("blank");
+        ChatModel summary = p -> {
+            if (mode.get().equals("cancel")) throw new CancellationException("取消");
+            if (mode.get().equals("error")) throw new IllegalArgumentException("timeout");
+            return new ChatResponse(List.of(new Generation(new AssistantMessage(mode.get().equals("blank") ? " " : "memo"))));
+        };
+        var length = PreflightCompactionAdvisorTest.LENGTH;
+        var strategy = new NotifyingCompactionStrategy(OfficialCompaction.auto(2, summary, length), listener, "auto");
+        var advisor = new PreflightCompactionAdvisor(sessions, () -> 1, length, strategy);
+        var client = ChatClient.builder(model).defaultAdvisors(advisor).build();
+        Runnable run = () -> client.prompt().user("next").advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "s"))
+                .stream().content().collectList().block();
+        run.run();
+        assertEquals(0, successes.get());
+        assertTrue(listener.failedMessage.contains("空摘要"));
+        mode.set("error");
+        run.run();
+        assertTrue(listener.failedMessage.contains("摘要失败"));
+        mode.set("cancel");
+        assertThrows(CancellationException.class, run::run);
+        assertEquals(0, successes.get());
+        mode.set("ok");
+        var obstacle = Files.createDirectory(dir.resolve("s.json.tmp"));
+        try (var log = new ExpectedLog()) {
+            assertThrows(IllegalStateException.class, run::run);
+            assertEquals(1, log.failures());
+        }
+        assertEquals(0, successes.get());
+        assertEquals(2, main.get());
+        assertEquals(2, repo.getEventVersion("s"));
+        assertTrue(listener.failedMessage.contains("持久化"));
+        Files.delete(obstacle);
+        run.run();
+        assertEquals(1, successes.get());
+        assertEquals(1, listener.finishedRemoved);
+        assertEquals(3, new FileSessionRepository(dir).getEventVersion("s"));
+    }
+
+    @Test
+    void strategyAloneOnlyStarts() {
         CapturingListener listener = new CapturingListener();
         // archivedEvents 为空 → coveredEventCount()==0；tokensEstimatedSaved==1234。
         // 官方 2.1.0 六参：旧三参 (compacted, archived, tokens) → covered←archived（空）、preserved←compacted（空）、summary 空。
@@ -55,8 +122,7 @@ class NotifyingCompactionStrategyTest {
 
         assertEquals(result, out, "应透传 delegate 的结果");
         assertEquals("manual", listener.startedReason);
-        assertEquals(result.coveredEventCount(), listener.finishedRemoved, "转发 coveredEventCount");
-        assertEquals(1234, listener.finishedSaved, "转发 tokensEstimatedSaved");
+        assertEquals(0, listener.successes.get());
         assertNull(listener.failedMessage, "成功路径不应发 failed（与 finished 互斥）");
     }
 

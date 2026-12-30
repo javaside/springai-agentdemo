@@ -29,6 +29,7 @@ import org.springframework.ai.tool.ToolCallback;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectingChatModel;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectionText;
 import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionStrategy;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
 import io.github.javaside.springai.codetui.agent.goal.GoalEvaluationRunner;
 import io.github.javaside.springai.codetui.agent.goal.GoalEvaluator;
 import io.github.javaside.springai.codetui.agent.goal.GoalManager;
@@ -1662,10 +1663,13 @@ public final class CodingAgent implements SubmitHandler {
             listener.onCompactionStarted("manual");
             CompactionResult result = sessionService.compact(sessionId, req -> true, manualStrategy);
             if (result.isUnchanged()) {
-                listener.onCompactionFailed("未压缩：没有可归档的完整轮次或未生成有效摘要");
+                listener.onCompactionFailed(OfficialCompaction.unchangedMessage(result));
                 return;
             }
             listener.onCompactionFinished(result.coveredEventCount(), result.tokensEstimatedSaved());
+        } catch (CancellationException e) {
+            listener.onCompactionFailed(e.getMessage() == null ? "压缩已取消" : e.getMessage());
+            throw e;
         } catch (RuntimeException e) {
             listener.onCompactionFailed(String.valueOf(e.getMessage()));
         } catch (Error e) {

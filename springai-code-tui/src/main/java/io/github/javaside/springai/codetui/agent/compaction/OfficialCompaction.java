@@ -7,6 +7,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.compaction.ChatModelSummarizer;
+import org.springframework.ai.session.compaction.CompactionResult;
 import org.springframework.ai.session.compaction.CompactionStrategy;
 import org.springframework.ai.session.compaction.CompactionTrigger;
 import org.springframework.ai.session.compaction.TokenCountTrigger;
@@ -26,31 +27,44 @@ public final class OfficialCompaction {
 
     public static CompactionStrategy auto(long targetBudget, ChatModel model, TokenCountEstimator estimator) {
         // targetBudget 已扣除媒体清单预留，剩余额度的一半留给摘要。
-        return window(model, estimator).tokenBudget(Math.toIntExact(Math.max(1L, targetBudget / 2))).build();
+        int budget = Math.toIntExact(Math.max(1L, targetBudget / 2));
+        return window(model, estimator, builder -> builder.tokenBudget(budget));
     }
 
     public static CompactionStrategy manual(ChatModel model, TokenCountEstimator estimator) {
-        return window(model, estimator).lastEvents(AgentTools.MANUAL_MAX_EVENTS_TO_KEEP).build();
+        return window(model, estimator, builder -> builder.lastEvents(AgentTools.MANUAL_MAX_EVENTS_TO_KEEP));
     }
 
-    private static WindowCompactionStrategy.Builder window(ChatModel model, TokenCountEstimator estimator) {
-        return WindowCompactionStrategy.builder().tokenCountEstimator(estimator).summarizer(request -> {
-            // 2.1.1 将 CancellationException 也折成空摘要（cancellationStopsCompaction 实测）。
-            // 仅在本次同步摘要内记住取消，避免继续发主请求或污染其他会话。
-            var cancelled = new AtomicReference<CancellationException>();
-            ChatModel cancellable = prompt -> {
+    private static CompactionStrategy window(ChatModel model, TokenCountEstimator estimator,
+            java.util.function.Consumer<WindowCompactionStrategy.Builder> configure) {
+        return request -> {
+            // 2.1.1 把异常（含取消）和空摘要都折成 unchanged。只记录本次调用，不能靠结果猜是否调过模型。
+            var failure = new AtomicReference<RuntimeException>();
+            var attempted = new java.util.concurrent.atomic.AtomicBoolean();
+            var builder = WindowCompactionStrategy.builder().tokenCountEstimator(estimator);
+            configure.accept(builder);
+            var result = builder.summarizer(summarizer(prompt -> {
+                attempted.set(true);
                 try {
                     return model.call(prompt);
-                } catch (CancellationException e) {
-                    cancelled.set(e);
+                } catch (RuntimeException e) {
+                    failure.set(e);
                     throw e;
                 }
-            };
-            var summary = summarizer(cancellable).summarize(request);
-            if (cancelled.get() != null) throw cancelled.get();
+            })).build().compact(request);
+            if (failure.get() instanceof CancellationException cancelled) throw cancelled;
             if (Thread.currentThread().isInterrupted()) throw new CancellationException("摘要已取消");
-            return summary;
-        });
+            if (!result.isUnchanged() || !attempted.get()) return result;
+            String reason = failure.get() instanceof SummaryAttemptGuard.Failure rejected ? rejected.getMessage()
+                    : failure.get() == null ? "模型返回空摘要" : "摘要失败，请稍后重试";
+            return new CompactionResult(result.coveredEvents(),
+                    result.pinnedEvents(), result.preservedEvents(), result.summary(), result.tokensEstimatedSaved(), reason);
+        };
+    }
+
+    public static String unchangedMessage(CompactionResult result) {
+        return java.util.Objects.equals(result.strategy(), CompactionResult.unchanged().strategy())
+                ? "无需压缩：没有可归档的完整轮次" : result.strategy();
     }
 
     private static ChatModelSummarizer summarizer(ChatModel model) {

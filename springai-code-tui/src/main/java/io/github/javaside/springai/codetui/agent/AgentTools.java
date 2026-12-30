@@ -14,6 +14,8 @@ import io.github.javaside.springai.codetui.agent.background.BackgroundTaskTool;
 import io.github.javaside.springai.codetui.agent.background.TaskResultStore;
 import io.github.javaside.springai.codetui.agent.compaction.BoundedSummarizationCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
+import io.github.javaside.springai.codetui.agent.compaction.SummaryAttemptGuard;
+import org.springframework.ai.chat.prompt.Prompt;
 import io.github.javaside.springai.codetui.agent.compaction.ModelContextWindows;
 import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionAdvisor;
@@ -154,6 +156,22 @@ public final class AgentTools {
      * 不变量：须明显 > MAX_EVENTS_TO_KEEP 个事件的 token 量，否则压缩压不到阈值以下、原地空转。可调。
      */
     static final int COMPACTION_TOKEN_THRESHOLD = 400_000;
+
+    private static final SummaryAttemptGuard SUMMARY_ATTEMPTS = new SummaryAttemptGuard();
+
+    static ChatModel summaryModel(ProviderRegistry registry, String sessionId) {
+        // 与 DynamicAuxChatModel 一样保留原生 options，只覆盖摘要输出上限。
+        // 指纹必须取合并后的请求，且不能在 guard 内再次读取可能已切换的模型。
+        return prompt -> {
+            var selection = registry.activeRequestSelection();
+            var provider = selection.provider();
+            String model = selection.modelId();
+            long capacity = MODEL_CONTEXT_WINDOWS.resolve(provider.id(), model);
+            var options = provider.options(model).mutate().maxTokens(prompt.getOptions().getMaxTokens()).build();
+            return SUMMARY_ATTEMPTS.wrap(sessionId, provider.id(), model, capacity, provider.chatModel())
+                    .call(new Prompt(prompt.getInstructions(), options));
+        };
+    }
 
     /** 旧单-client 测试路径的展示回退；生产路径按当前 provider/model 动态解析。 */
     static final long CONTEXT_WINDOW_TOKENS = 1_000_000L;
@@ -753,10 +771,11 @@ public final class AgentTools {
                 Math.max(8_000L, (long) (contextWindow.getAsLong() * COMPACTION_TARGET_RATIO)
                         - MEDIA_MANIFEST_TOKEN_RESERVE);
         // /model 切换后窗口预算和辅助模型都必须跟随当前配置，不复用主请求的工具链。
-        ChatModel summaryModel = auxChatModel(registry);
         CompactionStrategy autoStrategy = autoCompaction(request -> OfficialCompaction
-                .auto(targetBudget.getAsLong(), summaryModel, tokenCountEstimator).compact(request), listener);
-        CompactionStrategy manualStrategy = manualCompaction(OfficialCompaction.manual(summaryModel, tokenCountEstimator));
+                .auto(targetBudget.getAsLong(), summaryModel(registry, request.session().id()), tokenCountEstimator)
+                .compact(request), listener);
+        CompactionStrategy manualStrategy = manualCompaction(request -> OfficialCompaction
+                .manual(summaryModel(registry, request.session().id()), tokenCountEstimator).compact(request));
 
         // 官方 2.1.0 的 SessionMemoryAdvisor.Builder 无 defaultUserId（Session 已无 userId 概念），会话归属改由 sessionId 表达。
         SessionMemoryAdvisor memoryAdvisor = SessionMemoryAdvisor.builder(sessionService)

@@ -155,7 +155,7 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             List<SessionEvent> newEvents = new ArrayList<>(base.events());
             newEvents.addAll(events);
             SessionData data = base.withEvents(newEvents);
-            persist(data);
+            persist(data, true);
             return data;
         });
         return success[0];
@@ -187,7 +187,7 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             }
             success[0] = true;
             SessionData data = base.withEvents(List.copyOf(events));
-            persist(data);
+            persist(data, true);
             return data;
         });
         return success[0];
@@ -333,6 +333,11 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
 
     /** 把一个会话原子写盘（临时文件 + rename）。IO 失败尽力而为：记日志并吞掉，不中断回合、不写 stdout。 */
     private void persist(SessionData data) {
+        persist(data, false);
+    }
+
+    // CAS 写入的返回值代表已提交；在 compute 内抛错才能阻止新版本发布。
+    private void persist(SessionData data, boolean strict) {
         try {
             Files.createDirectories(baseDir);
             String json = MAPPER.writeValueAsString(toDto(data));
@@ -346,6 +351,7 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             }
         } catch (RuntimeException | IOException e) {
             log.warn("持久化会话 {} 失败：{}", data.session().id(), e.toString());
+            if (strict) throw new IllegalStateException("持久化会话失败，请检查会话目录", e);
         }
     }
 

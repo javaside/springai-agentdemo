@@ -45,7 +45,30 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
             Object value = request.context().get(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY);
             if (value instanceof String sessionId && !sessionId.isBlank()
                     && sessions.findById(sessionId) != null) {
-                sessions.compact(sessionId, OfficialCompaction.trigger(threshold.getAsLong(), estimator), strategy);
+                var trigger = OfficialCompaction.trigger(threshold.getAsLong(), estimator);
+                if (strategy instanceof NotifyingCompactionStrategy notifying) {
+                    var listener = notifying.listener();
+                    // 仅策略已返回时，后续提交异常才需在此补报；策略自身异常已通知。
+                    var returned = new java.util.concurrent.atomic.AtomicBoolean();
+                    org.springframework.ai.session.compaction.CompactionResult result;
+                    try {
+                        result = sessions.compact(sessionId, trigger, input -> {
+                            returned.set(false);
+                            var candidate = notifying.compact(input);
+                            returned.set(true);
+                            return candidate;
+                        });
+                    } catch (RuntimeException | Error e) {
+                        if (returned.get()) listener.onCompactionFailed(String.valueOf(e.getMessage()));
+                        throw e;
+                    }
+                    if (returned.get()) {
+                        if (result.isUnchanged()) listener.onCompactionFailed(OfficialCompaction.unchangedMessage(result));
+                        else listener.onCompactionFinished(result.coveredEventCount(), result.tokensEstimatedSaved());
+                    }
+                } else {
+                    sessions.compact(sessionId, trigger, strategy);
+                }
             }
             return chain.nextStream(request);
         });

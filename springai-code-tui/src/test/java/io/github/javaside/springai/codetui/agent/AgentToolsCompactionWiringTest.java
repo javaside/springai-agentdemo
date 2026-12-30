@@ -74,7 +74,7 @@ class AgentToolsCompactionWiringTest {
             @Override public String defaultModel() { return "one"; }
         };
         var registry = new ProviderRegistry(List.of(provider));
-        var strategy = AgentTools.autoCompaction(OfficialCompaction.auto(2, AgentTools.auxChatModel(registry),
+        var strategy = AgentTools.autoCompaction(OfficialCompaction.auto(2, AgentTools.summaryModel(registry, "sess-1"),
                 new JTokkitTokenCountEstimator()), new RecordingListener());
         var sessions = DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
         sessions.create(CreateSessionRequest.builder().id("sess-1").build());
@@ -162,7 +162,7 @@ class AgentToolsCompactionWiringTest {
 
         assertManifestPresent(out, summary, ARCHIVED_PATH);
         assertEquals("auto", listener.startedReason, "自动路径仍须经 Notifying 上报，reason=auto");
-        assertEquals(9000, listener.finishedSaved, "上报的 token 账应来自 delegate");
+        assertEquals(-1, listener.finishedSaved, "策略返回时尚未持久化");
     }
 
     @Test
