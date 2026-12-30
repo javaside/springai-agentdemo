@@ -162,7 +162,7 @@ public final class AgentTools {
     private static final double AUTO_COMPACTION_RATIO = 0.70d;
     private static final double COMPACTION_TARGET_RATIO = 0.55d;
     /** MediaReferencePreserving 在 base 预算完成后最多插入 20 条有界清单；提前留足 token，保证完整装饰链仍低于触发线。 */
-    static final long MEDIA_MANIFEST_TOKEN_RESERVE = 16_000L;
+    static final long MEDIA_MANIFEST_TOKEN_RESERVE = MediaReferencePreservingCompactionStrategy.MAX_MANIFEST_TOKENS;
     /** 摘要请求还含固定 system prompt 与角色封装；user chunk 只使用安全输入预算的一部分。 */
     private static final long SUMMARY_PROMPT_TOKEN_RESERVE = 4_000L;
     /** 摘要输出的显式上限（maxTokens=8192 之外的预留量）：乐观全量的成功判据是「输入预算内」，输出由再压缩与本地兜底兜住。 */

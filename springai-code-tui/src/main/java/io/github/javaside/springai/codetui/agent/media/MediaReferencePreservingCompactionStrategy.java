@@ -7,6 +7,7 @@ import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.compaction.CompactionRequest;
 import org.springframework.ai.session.compaction.CompactionResult;
 import org.springframework.ai.session.compaction.CompactionStrategy;
+import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,7 +50,11 @@ public final class MediaReferencePreservingCompactionStrategy implements Compact
     /** 清单保留的引用条数上限——不封顶的话，长会话里这张清单自己就成了新的上下文问题。 */
     public static final int MAX_MANIFEST_ENTRIES = 20;
 
-    /** 单个字段在清单里的最大字符数：文件名可以长到 255，一行撑爆了反而看不清。 */
+    /** 与自动窗口预留共用，包含抬头、换行和省略提示。 */
+    public static final int MAX_MANIFEST_TOKENS = 16_000;
+    private static final JTokkitTokenCountEstimator TOKENS = new JTokkitTokenCountEstimator();
+
+    /** 仅限制展示字段，不截断寻址路径。 */
     private static final int MAX_FIELD_CHARS = 80;
 
     public static final String MANIFEST_HEADER =
@@ -122,13 +127,26 @@ public final class MediaReferencePreservingCompactionStrategy implements Compact
         if (byPath.isEmpty()) return List.of();
 
         List<String> rows = new ArrayList<>(byPath.values());
-        int dropped = rows.size() - MAX_MANIFEST_ENTRIES;
-        if (dropped > 0) {
-            // 保留最近的、丢弃最早的：越近的附件越可能还在被谈论，也越可能没被 GC 清掉。
-            rows = new ArrayList<>(rows.subList(dropped, rows.size()));
-            rows.add("  （另有 " + dropped + " 个更早的附件已不可寻址）");
+        int start = Math.max(0, rows.size() - MAX_MANIFEST_ENTRIES);
+        List<String> recent = new ArrayList<>(rows.subList(start, rows.size()));
+        if (start > 0) recent.add("  （另有 " + start + " 个更早的附件已不可寻址）");
+        if (TOKENS.estimate(manifestText(recent)) <= MAX_MANIFEST_TOKENS) return recent;
+
+        // 路径不可截断。按新到旧试放整行，跳过超长行后仍给其他引用机会；提示也要一起计费。
+        List<String> kept = new ArrayList<>();
+        kept.add(omissionNotice(rows.size()));
+        for (int i = rows.size() - 1; i >= start; i--) {
+            List<String> candidate = new ArrayList<>(kept);
+            candidate.add(0, rows.get(i));
+            int entryCount = candidate.size() - 1; // 最后一行是省略提示，不是附件
+            candidate.set(entryCount, omissionNotice(rows.size() - entryCount));
+            if (TOKENS.estimate(manifestText(candidate)) <= MAX_MANIFEST_TOKENS) kept = candidate;
         }
-        return rows;
+        return kept;
+    }
+
+    private String omissionNotice(int count) {
+        return "  （另有 " + count + " 个附件因清单预算限制未列出）";
     }
 
     /**
@@ -222,16 +240,18 @@ public final class MediaReferencePreservingCompactionStrategy implements Compact
         return s + " ".repeat(width - s.length());
     }
 
+    private String manifestText(List<String> lines) {
+        return MANIFEST_HEADER + "\n" + String.join("\n", lines);
+    }
+
     /**
      * 造清单消息（官方 2.1.0 起清单并入 summary，不再自建 SessionEvent——sessionId 与 synthetic
      * 事件标记都由 {@code CompactionResult.toEvents} 统一落）。
      */
     private Message manifestMessage(List<String> lines) {
-        StringBuilder b = new StringBuilder(MANIFEST_HEADER);
-        for (String line : lines) b.append('\n').append(line);
         // ★ 标记写在 Message 上：VisionMaterializer.isSynthetic 判的是消息，不是事件。
         return UserMessage.builder()
-                .text(b.toString())
+                .text(manifestText(lines))
                 .metadata(Map.of(VisionMaterializer.SYNTHETIC_KEY, true))
                 .build();
     }
