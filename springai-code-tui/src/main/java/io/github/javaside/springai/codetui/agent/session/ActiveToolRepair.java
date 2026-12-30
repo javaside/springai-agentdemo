@@ -1,0 +1,87 @@
+package io.github.javaside.springai.codetui.agent.session;
+
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.session.EventType;
+import org.springframework.ai.session.SessionEvent;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.List;
+import java.util.Set;
+
+/** 旧压缩可能把调用留在归档区、结果留在活动区。只借用原事件，不写入日志。 */
+final class ActiveToolRepair {
+    private ActiveToolRepair() {}
+
+    static List<SessionEvent> repair(List<SessionEvent> log, List<SessionEvent> active) {
+        int boundary = log.size() - 1;
+        while (boundary >= 0 && log.get(boundary).getType() != EventType.COMPACTION) boundary--;
+        if (boundary < 0) return active;
+
+        var repaired = new ArrayList<SessionEvent>();
+        Set<String> pending = new HashSet<>();
+        for (var event : active) {
+            if (event.hasMessage() && event.getMessage() instanceof ToolResponseMessage results) {
+                if (results.getResponses().isEmpty()) throw unsafe();
+                if (pending.isEmpty()) {
+                    var call = originalCall(log, boundary, event, results.getResponses().get(0).id());
+                    if (active.contains(call) || repaired.contains(call)) throw unsafe();
+                    open(call, pending);
+                    repaired.add(call);
+                }
+                for (var result : results.getResponses()) {
+                    if (!pending.remove(result.id())) throw unsafe();
+                }
+            } else if (event.hasMessage()) {
+                if (!pending.isEmpty()) throw unsafe();
+                if (event.hasToolCalls()) open(event, pending);
+            }
+            repaired.add(event);
+        }
+        if (!pending.isEmpty()) throw unsafe();
+        return List.copyOf(repaired);
+    }
+
+    private static void open(SessionEvent event, Set<String> pending) {
+        for (var call : ((AssistantMessage) event.getMessage()).getToolCalls()) {
+            if (call.id() == null || call.id().isBlank() || !pending.add(call.id())) throw unsafe();
+        }
+    }
+
+    // 仅发现孤儿时才回查全日志。不能用最近一次同名 ID 猜测归属，也不能复用已归档的结果。
+    private static SessionEvent originalCall(List<SessionEvent> log, int boundary, SessionEvent first, String id) {
+        // 结果可能是边界保留的原事件，也可能在边界和摘要之后才追加。
+        int index = Math.min(boundary, log.indexOf(first)) - 1;
+        if (index < 0 || !log.get(index).hasToolCalls()) throw unsafe();
+        var original = log.get(index);
+        Map<String, String> names = new HashMap<>();
+        for (var call : ((AssistantMessage) original.getMessage()).getToolCalls()) {
+            names.put(call.id(), call.name());
+        }
+        Set<String> ids = names.keySet();
+        if (!ids.contains(id)) throw unsafe();
+        Set<String> seen = new HashSet<>();
+        for (var event : log) {
+            if (!event.hasMessage()) continue;
+            if (event != original && event.getMessage() instanceof AssistantMessage assistant) {
+                for (var call : assistant.getToolCalls()) {
+                    if (ids.contains(call.id())) throw unsafe();
+                }
+            } else if (event.getMessage() instanceof ToolResponseMessage results) {
+                for (var result : results.getResponses()) {
+                    if (ids.contains(result.id()) && (!seen.add(result.id())
+                            || !Objects.equals(names.get(result.id()), result.name()))) throw unsafe();
+                }
+            }
+        }
+        return original;
+    }
+
+    private static IllegalStateException unsafe() {
+        return new IllegalStateException("旧会话的工具调用与结果无法安全配对，请开启新会话。");
+    }
+}

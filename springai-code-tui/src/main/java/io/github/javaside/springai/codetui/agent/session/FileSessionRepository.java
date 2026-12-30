@@ -205,9 +205,12 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
         if (data == null) {
             return List.of();
         }
-        // 窗口/活跃视图/合成事件过滤全部内置在 EventFilter.apply（官方 2.1.0 引入 Window 与
-        // activeView，本项目原先手写的 lastN/page 分页已由其取代）。
-        return filter.apply(data.events());
+        if (!filter.activeView()) {
+            return filter.apply(data.events());
+        }
+        // 先在同一版本的完整活动视图配对；类型过滤或窗口截断本身就可能制造孤儿。
+        var active = ActiveToolRepair.repair(data.events(), EventFilter.active().apply(data.events()));
+        return filter.toBuilder().activeView(false).build().apply(active);
     }
 
     /** 元数据 + 事件日志 + 单调 version 捆绑（同 InMemory 的私有模型）。 */
