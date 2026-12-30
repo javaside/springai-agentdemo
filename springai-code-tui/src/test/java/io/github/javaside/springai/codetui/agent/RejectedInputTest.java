@@ -13,6 +13,15 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.session.SessionEvent;
 import reactor.core.publisher.Flux;
 
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
+import io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionAdvisor;
+import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.session.CreateSessionRequest;
+import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -36,7 +45,68 @@ class RejectedInputTest {
     }
 
     static Flux<ChatResponse> overflow() {
-        return Flux.error(new IllegalArgumentException("context_length_exceeded"));
+        return Flux.error(response(400));
+    }
+
+    private static WebClientResponseException response(int status) {
+        return WebClientResponseException.create(status, "error", null,
+                "{\"error\":{\"code\":\"context_length_exceeded\"}}".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+    }
+
+    @Test void overflowWordsAreNotProofOfRejection() throws Exception {
+        for (var failure : List.of(new IllegalArgumentException("context_length_exceeded"), response(503), response(429))) {
+            var repo = new FileSessionRepository(root.resolve(failure.getClass().getSimpleName()));
+            var listener = new RecordingListener();
+            var agent = submit(repo, stubModel(new CopyOnWriteArrayList<>(), script(() -> Flux.error(failure))), listener, "保留");
+            assertNull(agent.takeRejectedDraft());
+            assertEquals(List.of("保留"), sessionTexts(sessions(repo), "s"));
+        }
+    }
+
+    @Test void preflightSurvivesRejectionOrFailedAppend() throws Exception {
+        for (boolean failWrite : List.of(false, true)) {
+            var dir = root.resolve("pre-" + failWrite);
+            var repo = new FileSessionRepository(dir);
+            var service = sessions(repo);
+            service.create(CreateSessionRequest.builder().id("s").build());
+            var pending = SessionEvent.builder().sessionId("s").message(new UserMessage("待发")).build();
+            service.appendEvent(SessionEvent.builder().sessionId("s").message(new UserMessage("old ".repeat(12000))).build());
+            service.appendEvent(SessionEvent.builder().sessionId("s").message(new AssistantMessage("done")).build());
+            service.appendEvent(SessionEvent.builder().sessionId("s").message(new UserMessage("recent")).build());
+            service.appendEvent(SessionEvent.builder().sessionId("s").message(new AssistantMessage("ok")).build());
+            service.appendEvent(pending);
+            var tokens = new JTokkitTokenCountEstimator();
+            var pre = new PreflightCompactionAdvisor(service, () -> 400, tokens,
+                    OfficialCompaction.auto(8000, p -> chunk("历史摘要"), tokens));
+            var queue = new Interjections();
+            var listener = new RecordingListener();
+            var prompts = new CopyOnWriteArrayList<Prompt>();
+            var chat = client(stubModel(prompts, script(RejectedInputTest::overflow)), service, queue).mutate()
+                    .defaultAdvisors(pre, new PreflightCompactionAdvisor(service, () -> {
+                        // 第二道检查在预压缩提交之后、记忆追加之前制造持续写故障。
+                        if (failWrite && !dir.resolve("s.json.tmp").toFile().mkdir()) throw new AssertionError();
+                        return Integer.MAX_VALUE;
+                    }, tokens, input -> { throw new AssertionError(); })).build();
+            var agent = agent(service, repo, chat, listener, "s", new AtomicLong(), queue,
+                    null, new StreamRetryConfig(StreamRetryConfig.StreamRetryMode.ALL), null);
+            try (var log = new StrictSessionWriteTest.ExpectedLog()) {
+                agent.submit("正文");
+                awaitTurnEnd(listener);
+                assertEquals(failWrite ? 1 : 0, log.failures());
+            }
+            assertEquals(failWrite ? 0 : 1, prompts.size());
+            assertEquals("正文", agent.takeRejectedDraft());
+            var reopened = sessions(new FileSessionRepository(dir));
+            assertTrue(reopened.getActiveMessages("s").stream().anyMatch(m -> m.getText().contains("历史摘要")));
+            if (failWrite) {
+                assertEquals(List.of("待发"), agent.pendingInterjectionTexts());
+                assertEquals("待发", agent.takeBackLastInterjection().orElseThrow());
+            } else {
+                var events = reopened.getEvents("s");
+                assertEquals(pending.getId(), events.get(events.size() - 1).getId());
+                assertEquals("待发\n\n正文", lastMsg(prompts.get(0)).getText());
+            }
+        }
     }
 
     @Test void shortInputAfterRejection() throws Exception {
@@ -139,7 +209,7 @@ class RejectedInputTest {
             submit(repo, stubModel(new CopyOnWriteArrayList<>(), script(() -> partial
                     ? Flux.concat(Flux.just(chunk("已输出")), overflow()) : Flux.error(new RuntimeException("网络中断")))), listener, "保留");
             assertEquals(1, listener.errors.size());
-            if (partial) assertInstanceOf(IllegalArgumentException.class, listener.errors.get(0)[1]);
+            if (partial) assertInstanceOf(WebClientResponseException.class, listener.errors.get(0)[1]);
             assertEquals(List.of("保留"), sessionTexts(sessions(repo), "s"));
         }
     }

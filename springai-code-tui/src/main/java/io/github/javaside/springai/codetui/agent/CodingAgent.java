@@ -853,9 +853,19 @@ public final class CodingAgent implements SubmitHandler {
     private static boolean inputOverflow(Throwable cause) {
         for (int i = 0; cause != null && i < 8; i++, cause = cause.getCause()) {
             if (cause instanceof CancellationException || cause instanceof java.io.IOException) return false;
-            String message = cause instanceof org.springframework.web.reactive.function.client.WebClientResponseException web
-                    ? web.getResponseBodyAsString() : cause.getMessage();
-            if (message == null) continue;
+            // 包装异常可能回显请求文本；只信模型端参数/长度拒绝响应，不把限流或网关错误当作拒收。
+            int status;
+            String message;
+            if (cause instanceof org.springframework.web.reactive.function.client.WebClientResponseException web) {
+                status = web.getStatusCode().value();
+                message = web.getResponseBodyAsString();
+            } else if (cause instanceof com.openai.errors.OpenAIServiceException sdk) {
+                status = sdk.statusCode();
+                message = sdk.getMessage();
+            } else {
+                continue;
+            }
+            if ((status != 400 && status != 413 && status != 422) || message == null) return false;
             String value = message.toLowerCase(java.util.Locale.ROOT);
             if (value.contains("context_length_exceeded") || value.contains("prompt is too long")
                     || value.contains("input too long") || value.contains("输入过长")
@@ -874,6 +884,17 @@ public final class CodingAgent implements SubmitHandler {
         if (subscription > 1 || attempt.followUp) {
             if (subscription > 1) purgeBlankUserEvents(sid);
             rejectInput(turnId, null, "续轮已停止，请先整理上下文。" + cause.getMessage());
+            return true;
+        }
+        if (attempt.append != null && attempt.append.failedBeforeCommit() && !pending.isEmpty()) {
+            // 折叠已经落盘，但合并后的 USER 没有提交；磁盘仍可能不可写，不覆盖预压缩或并发事件。
+            if (activeTurnId.get() == turnId && sid.equals(sessionId)) {
+                for (var event : pending) {
+                    String original = event.getMessage().getText();
+                    if (original != null && !original.isBlank()) held.addLast(original);
+                }
+            }
+            rejectInput(turnId, text, "原待发内容仅暂存在内存，请用 Ctrl+Z 取回。" + RESIDUE);
             return true;
         }
         var receipt = attempt.append == null ? null : attempt.append.receipt();

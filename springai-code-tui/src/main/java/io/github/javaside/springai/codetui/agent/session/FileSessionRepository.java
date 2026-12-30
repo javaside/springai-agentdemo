@@ -137,6 +137,8 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
         public String token() { return token; }
         public Receipt receipt() { return failed ? null : receipt; }
         public boolean failed() { return failed; }
+        // 重复令牌也会标记失败，但首次追加可能已落盘，不能再把原文复制到待发区。
+        public boolean failedBeforeCommit() { return failed && receipt == null; }
         @Override public void close() { tracking.remove(token, this); }
     }
 
