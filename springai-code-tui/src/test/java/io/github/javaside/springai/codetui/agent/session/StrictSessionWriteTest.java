@@ -19,17 +19,49 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class StrictSessionWriteTest {
+    @Test void staleTemporaryFileDoesNotBlockWrites(@TempDir Path dir) throws Exception {
+        var repo = new FileSessionRepository(dir);
+        repo.save(Session.builder().id("s").build());
+        var stale = Files.writeString(dir.resolve("s.json.tmp"), "他人的残留");
+        var event = SessionEvent.builder().sessionId("s").message(new UserMessage("新内容")).build();
+        assertTrue(repo.appendEvents("s", List.of(event), 0));
+        assertEquals(1, new FileSessionRepository(dir).getEventVersion("s"));
+        assertEquals("他人的残留", Files.readString(stale));
+        try (var files = Files.list(dir)) {
+            assertEquals(2, files.count());
+        }
+    }
+
+    // 目标被目录占用，即使测试进程有特权也无法提交；恢复后可验证原件和重试。
+    public static void blockWrite(Path dir) {
+        try {
+            Files.move(dir.resolve("s.json"), dir.resolve("original"));
+            Files.createDirectory(dir.resolve("s.json"));
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    public static void restore(Path dir) throws java.io.IOException {
+        Files.delete(dir.resolve("s.json"));
+        Files.move(dir.resolve("original"), dir.resolve("s.json"));
+    }
+
     @Test
     void failedCasDoesNotPublish(@TempDir Path dir) throws Exception {
         var repo = new FileSessionRepository(dir);
         repo.save(Session.builder().id("s").build());
         var event = SessionEvent.builder().sessionId("s").message(new UserMessage("old")).build();
         repo.appendEvent(event);
-        Files.createDirectory(dir.resolve("s.json.tmp"));
+        blockWrite(dir);
         try (var log = new ExpectedLog()) {
             assertAll(() -> assertThrows(IllegalStateException.class, () -> repo.appendEvents("s", List.of(event), 1)),
                     () -> assertThrows(IllegalStateException.class, () -> repo.replaceEvents("s", List.of(), 1)),
                     () -> assertEquals(2, log.failures()));
+        }
+        restore(dir);
+        try (var files = Files.list(dir)) {
+            assertEquals(1, files.count());
         }
         for (var source : List.of(repo, new FileSessionRepository(dir))) {
             assertEquals(1, source.getEventVersion("s"));
@@ -61,11 +93,15 @@ public class StrictSessionWriteTest {
         repo.save(Session.builder().id("s").build());
         var original = dir.resolve("s.json");
         var before = Files.readString(original);
-        Files.createSymbolicLink(dir.resolve("s.json.tmp"), original);
+        var target = Files.move(original, dir.resolve("target"));
+        Files.createSymbolicLink(original, target);
+        var stale = Files.createSymbolicLink(dir.resolve("s.json.tmp"), target);
         try (var log = new ExpectedLog()) {
             var event = SessionEvent.builder().sessionId("s").message(new UserMessage("不能覆盖")).build();
             assertThrows(IllegalStateException.class, () -> repo.appendEvents("s", List.of(event), 0));
             assertEquals(1, log.failures());
+            assertEquals(target, Files.readSymbolicLink(stale));
+            assertEquals(target, Files.readSymbolicLink(original));
             assertEquals(before, Files.readString(original));
             assertEquals(0, repo.getEventVersion("s"));
         }
@@ -74,7 +110,6 @@ public class StrictSessionWriteTest {
     @Test void trackedUserAppendAndWithdrawalAreStrict(@TempDir Path dir) throws Exception {
         var repo = new FileSessionRepository(dir);
         repo.save(Session.builder().id("s").build());
-        var tmp = dir.resolve("s.json.tmp");
         try (var log = new ExpectedLog()) {
             for (boolean failAppend : List.of(true, false)) {
                 try (var append = repo.trackUser("s")) {
@@ -82,7 +117,7 @@ public class StrictSessionWriteTest {
                             FileSessionRepository.TURN_TOKEN, append.token())).build();
                     var event = SessionEvent.builder().sessionId("s").message(user).build();
                     if (!failAppend) repo.appendEvent(event);
-                    Files.createDirectory(tmp);
+                    blockWrite(dir);
                     if (failAppend) {
                         assertThrows(IllegalStateException.class, () -> repo.appendEvent(event));
                         assertNull(append.receipt());
@@ -90,7 +125,7 @@ public class StrictSessionWriteTest {
                         assertEquals(event.getId(), append.receipt().id());
                         assertThrows(IllegalStateException.class, () -> repo.replaceEvents("s", List.of(), append.receipt().version()));
                     }
-                    Files.deleteIfExists(tmp);
+                    restore(dir);
                     for (var source : List.of(repo, new FileSessionRepository(dir))) {
                         assertEquals(failAppend ? 0 : 1, source.getEventVersion("s"));
                         assertEquals(failAppend ? List.of() : List.of(event.getId()),

@@ -8,6 +8,7 @@ import org.springframework.ai.session.compaction.CompactionResult;
 import org.springframework.ai.session.compaction.CompactionStrategy;
 
 import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
+import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest;
 import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest.ExpectedLog;
 import org.springframework.ai.session.*;
 import org.springframework.ai.session.advisor.SessionMemoryAdvisor;
@@ -92,7 +93,7 @@ class NotifyingCompactionStrategyTest {
         assertThrows(CancellationException.class, run::run);
         assertEquals(0, successes.get());
         mode.set("ok");
-        var obstacle = Files.createDirectory(dir.resolve("s.json.tmp"));
+        StrictSessionWriteTest.blockWrite(dir);
         try (var log = new ExpectedLog()) {
             assertThrows(IllegalStateException.class, run::run);
             assertEquals(1, log.failures());
@@ -101,7 +102,7 @@ class NotifyingCompactionStrategyTest {
         assertEquals(2, main.get());
         assertEquals(2, repo.getEventVersion("s"));
         assertTrue(listener.failedMessage.contains("持久化"));
-        Files.delete(obstacle);
+        StrictSessionWriteTest.restore(dir);
         run.run();
         assertEquals(1, successes.get());
         assertEquals(1, listener.finishedRemoved);

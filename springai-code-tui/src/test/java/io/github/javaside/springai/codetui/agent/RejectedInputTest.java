@@ -89,7 +89,7 @@ class RejectedInputTest {
             service.appendEvent(pending);
             var tokens = new JTokkitTokenCountEstimator();
             var pre = new PreflightCompactionAdvisor(service, () -> {
-                if (stage.equals("preflight") && !dir.resolve("s.json.tmp").toFile().mkdir()) throw new AssertionError();
+                if (stage.equals("preflight")) StrictSessionWriteTest.blockWrite(dir);
                 return 400;
             }, tokens,
                     OfficialCompaction.auto(8000, p -> chunk("历史摘要"), tokens));
@@ -99,7 +99,7 @@ class RejectedInputTest {
             var chat = client(stubModel(prompts, script(RejectedInputTest::overflow)), service, queue).mutate()
                     .defaultAdvisors(pre, new PreflightCompactionAdvisor(service, () -> {
                         // 第二道检查在预压缩提交之后、记忆追加之前制造持续写故障。
-                        if (stage.equals("append") && !dir.resolve("s.json.tmp").toFile().mkdir()) throw new AssertionError();
+                        if (stage.equals("append")) StrictSessionWriteTest.blockWrite(dir);
                         if (stage.equals("conflict")) service.appendMessage("s", new UserMessage("并发"));
                         return Integer.MAX_VALUE;
                     }, tokens, input -> { throw new AssertionError(); })).build();
@@ -110,6 +110,7 @@ class RejectedInputTest {
                 awaitTurnEnd(listener);
                 assertEquals(stage.equals("append") || stage.equals("preflight") ? 1 : 0, log.failures());
             }
+            if (stage.equals("append") || stage.equals("preflight")) StrictSessionWriteTest.restore(dir);
             var reopened = sessions(new FileSessionRepository(dir));
             var events = reopened.getEvents("s");
             assertEquals(1, events.stream().filter(e -> pending.getId().equals(e.getId())).count(), stage);

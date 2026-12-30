@@ -11,7 +11,7 @@ import io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionA
 import io.github.javaside.springai.codetui.agent.llm.RequestBudgetChatModel;
 import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
 import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest.ExpectedLog;
-import java.nio.file.Files;
+import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest;
 import java.nio.file.Path;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -121,7 +121,7 @@ class AgentToolsCompactionWiringTest {
         assertEquals(2, sent.get());
         assertThrows(RequestBudgetChatModel.Rejected.class, () -> submit.accept(" large".repeat(95)));
         assertThrows(CancellationException.class, () -> submit.accept("cancel"));
-        Files.createDirectory(root.resolve("s.json.tmp"));
+        StrictSessionWriteTest.blockWrite(root);
         try (var log = new ExpectedLog()) {
             assertThrows(IllegalStateException.class, () -> submit.accept("write"));
             assertEquals(1, log.failures());

@@ -441,9 +441,8 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             Files.createDirectories(baseDir);
             String json = MAPPER.writeValueAsString(toDto(data));
             Path file = fileFor(data.session().id());
-            Path tmp = baseDir.resolve(file.getFileName().toString() + ".tmp");
-            // 既有临时路径可能指向原件，不能截断或清理不属于本次写入的文件。
-            Files.createFile(tmp);
+            // 同目录独占创建，崩溃残留不阻塞后续提交，也不清理其他写入者的文件。
+            Path tmp = Files.createTempFile(baseDir, "session-", ".tmp");
             try {
                 Files.writeString(tmp, json, StandardCharsets.UTF_8, java.nio.file.LinkOption.NOFOLLOW_LINKS);
                 var expected = diskHashes.get(data.session().id());
