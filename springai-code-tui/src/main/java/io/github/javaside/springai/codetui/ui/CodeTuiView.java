@@ -376,7 +376,7 @@ public final class CodeTuiView extends InlineApp {
     private boolean planFeedback;                                     // 自由文本子模式（选了「继续完善计划」）
     private final TextAreaState planInput = new TextAreaState();      // 反馈文本缓冲（单行直存直取，同 askInput）
     private int pickIndex;                                           // 选择器当前高亮项
-    private int slashIndex;                                          // 斜杠命令补全菜单高亮项
+    private int slashIndex = -1;                                          // 斜杠命令补全菜单高亮项
     private boolean slashDismissed;                                  // Esc 关闭补全菜单（文本再变化前保持关闭）
     private final List<String> history = new ArrayList<>();          // 已提交消息历史（↑↓ 回溯）
     private int histIndex;                                           // 回溯指针；== history.size() 表示未回溯（草稿态）
@@ -2241,7 +2241,7 @@ public final class CodeTuiView extends InlineApp {
         EventResult edit = onEditShortcut(k);
         if (edit.isHandled()) {
             slashDismissed = false;
-            slashIndex = 0;
+            slashIndex = -1;
             histIndex = history.size();
             return edit;
         }
@@ -2258,7 +2258,7 @@ public final class CodeTuiView extends InlineApp {
         // 放行下去 textArea 会往输入框插一个制表符（对话框里没人想要）。也不复位补全/回溯态：它不是编辑键。
         if (k.code() == KeyCode.TAB || k.isChar('\t')) return EventResult.HANDLED;
         slashDismissed = false;          // 其余键将落到编辑器改动文本 → 让补全菜单随新前缀重新出现
-        slashIndex = 0;
+        slashIndex = -1;
         histIndex = history.size();       // 非 ↑↓ 的按键（含左右移动/编辑）退出回溯态
         return EventResult.UNHANDLED;
     }
@@ -2508,10 +2508,12 @@ public final class CodeTuiView extends InlineApp {
     private List<SlashCommand> slashMatches() {
         if (onSubmit.presets() != null && inputState.text().startsWith("/preset ")) {
             String prefix = inputState.text().substring(8);
+            var current = onSubmit.presets().selectedForDisplay().orElse(null);
             return onSubmit.presets().list().stream().filter(d -> d.preset().id().startsWith(prefix))
                     .sorted(java.util.Comparator.comparing(d -> !d.preset().id().equals(prefix)))
                     .map(d -> new SlashCommand("/preset " + d.preset().id(),
-                            d.source() + " · " + d.preset().name() + "  " + d.preset().description())).toList();
+                            (d.preset().equals(current) ? "[当前] " : "") + d.source() + " · " + d.preset().name()
+                                    + "  " + d.preset().description())).toList();
         }
         if (!typingSlashToken()) return List.of();
         String t = inputState.text().toLowerCase();
@@ -2519,9 +2521,22 @@ public final class CodeTuiView extends InlineApp {
         for (SlashCommand c : COMMANDS) {
             if (c.name().startsWith(t)) out.add(c);
             if (c.name().equals("/model") && onSubmit.presets() != null && "/preset".startsWith(t))
-                out.add(new SlashCommand("/preset", "选择 Agent 预设", true));
+                out.add(new SlashCommand("/preset", "选择 Agent 预设 · " + onSubmit.presets().selectedForDisplay()
+                        .map(p -> "当前：" + p.name() + " (" + p.id() + ")").orElse("请重新选择预设"), true));
         }
         return out;
+    }
+
+    // -1 表示尚未移动光标；渲染和 Enter 共用定位，避免看到当前项却提交第一项。
+    private int slashSelection(List<SlashCommand> matches) {
+        if (slashIndex < 0 && "/preset ".equals(inputState.text()) && onSubmit.presets() != null) {
+            var active = onSubmit.presets().selectedForDisplay();
+            if (active.isPresent()) {
+                String name = "/preset " + active.get().id();
+                for (int i = 0; i < matches.size(); i++) if (matches.get(i).name().equals(name)) return i;
+            }
+        }
+        return clampIndex(slashIndex, matches.size());
     }
 
     private boolean slashMenuActive() { return !slashDismissed && !slashMatches().isEmpty(); }
@@ -2532,7 +2547,7 @@ public final class CodeTuiView extends InlineApp {
     private EventResult onSlashMenuKey(KeyEvent k) {
         List<SlashCommand> m = slashMatches();
         int n = m.size();
-        slashIndex = clampIndex(slashIndex, n);
+        slashIndex = slashSelection(m);
         if (k.isCancel()) { slashDismissed = true; return EventResult.HANDLED; }
         if (k.code() == KeyCode.UP)   { slashIndex = (slashIndex - 1 + n) % n; return EventResult.HANDLED; }
         if (k.code() == KeyCode.DOWN) { slashIndex = (slashIndex + 1) % n;     return EventResult.HANDLED; }
@@ -2540,6 +2555,7 @@ public final class CodeTuiView extends InlineApp {
         SlashCommand sel = m.get(slashIndex);
         if ((k.code() == KeyCode.TAB || k.isChar('\t')) && !k.hasShift()) {
             // 带参数命令补全到 name+空格：中间那个空格是语法（/queue <消息>），让人自己敲等于补全只做一半
+            slashIndex = -1;
             inputState.setText(sel.takesArgs() ? sel.name() + " " : sel.name());
             inputState.moveCursorToEnd();
             return EventResult.HANDLED;
@@ -2548,6 +2564,7 @@ public final class CodeTuiView extends InlineApp {
             if (sel.takesArgs()) {
                 // 回车对带参数命令 = 「就选它」，不是「运行它」：填 name+空格、不提交，光标停在后面接着打参数。
                 // 提交裸 "/goal" 只会得到「参数为空」的用法提示——那等于让用户白按一次。
+                slashIndex = -1;
                 inputState.setText(sel.name() + " ");
                 inputState.moveCursorToEnd();
                 return EventResult.HANDLED;
@@ -2753,7 +2770,9 @@ public final class CodeTuiView extends InlineApp {
             String id = cmd.substring(7).strip();
             try {
                 if (id.isEmpty()) {
-                    registry.list().forEach(d -> state.pushInfo(d.source() + " · " + d.preset().id() + " " + d.preset().name()));
+                    var current = registry.selectedForDisplay().orElse(null);
+                    registry.list().forEach(d -> state.pushInfo((d.preset().equals(current) ? "[当前] " : "")
+                            + d.source() + " · " + d.preset().id() + " " + d.preset().name()));
                     return;
                 }
                 if (id.startsWith("--confirm ")) {
@@ -5381,7 +5400,7 @@ public final class CodeTuiView extends InlineApp {
      */
     private Element[] slashMenuChildren() {
         List<SlashCommand> m = slashMatches();
-        int sel = clampIndex(slashIndex, m.size());
+        int sel = slashSelection(m);
         // 窗口化：同 modelPickerChildren，以选中项为中心截一段可见窗口——全量摊开时 live 区
         // 超过终端高度会触发 InlineDisplay 位置记账错位（见 SLASH_MENU_CAP 处注释）。
         int visible = Math.min(SLASH_MENU_CAP, m.size());

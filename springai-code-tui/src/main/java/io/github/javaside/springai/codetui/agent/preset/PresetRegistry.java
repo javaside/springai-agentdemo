@@ -91,6 +91,10 @@ public final class PresetRegistry {
         throw new IllegalStateException("项目预设已变化，请 /reload 后重新确认");
     }
     /** 仅用于界面渲染，不读磁盘；派发仍须通过 current() 的内容校验。 */
+    public synchronized Optional<AgentPreset> selectedForDisplay() {
+        var d = definitions.get(selected);
+        return d != null && expected.equals(identity(d)) ? Optional.of(d.preset()) : Optional.empty();
+    }
     public synchronized boolean selectedAllows(String name) {
         var definition = definitions.get(selected);
         return definition != null && definition.preset().allows(name);
