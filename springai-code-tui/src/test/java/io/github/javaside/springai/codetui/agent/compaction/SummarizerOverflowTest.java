@@ -46,6 +46,8 @@ class SummarizerOverflowTest {
             "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens. "
                     + "Please reduce the length of the messages or tools.",
             "Prompt is too long: 9000 tokens > 8192 maximum. Please shorten your prompt.",
+            "Prompt too long: 9000 > 8192. Please reduce token count.",
+            "Prompt too long: 9000 > 8192. Please reduce the token count.",
             "The input token count (9000) exceeds the maximum number of tokens allowed (8192). Please reduce your input.",
             "The input token count (9000) exceeds the maximum number of tokens allowed (8192).",
             "Context length exceeded: 9000 tokens > 8192 tokens",
@@ -80,6 +82,9 @@ class SummarizerOverflowTest {
             "The input token count (8191) exceeds the maximum number of tokens allowed (8192).",
             "Input length 8192 exceeds the maximum context length of 8192 tokens.",
             "Prompt is too long: 12 tokens > 8192 maximum",
+            "Prompt too long: 8191 > 8192. Please reduce token count.",
+            "Prompt too long: 9000 > 8192. Please reduce the token count. Echoed from prompt.",
+            "Prompt too long: 9000 > 8192. Please reduce token count or tools.",
             "Context length exceeded: 8192 tokens > 8192 tokens",
             "上下文长度超过限制：9000 > 0",
             "Input is too long: 99999999999999999999999 tokens > 8192 maximum",

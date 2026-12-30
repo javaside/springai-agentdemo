@@ -73,8 +73,9 @@ public final class SummarizerOverflow {
     private static final String ACTUAL = "(?<actual>[1-9]\\d{0,8})";
     private static final String LIMIT = "(?<limit>[1-9]\\d{0,8})";
     // 仅在数值比较后接受缩短请求的建议，不用任意尾串吞掉参数错误或输入回显。
-    private static final String END = "[.!。]?(?: please (?:reduce|shorten) (?:the length of )?"
-            + "(?:(?:the|your) )?(?:messages|prompt|input|request)(?: or (?:completion|tools|functions))?[.!]?)?";
+    private static final String END = "[.!。]?(?: please (?:reduce (?:the )?token count"
+            + "|(?:reduce|shorten) (?:the length of )?(?:(?:the|your) )?"
+            + "(?:messages|prompt|input|request)(?: or (?:completion|tools|functions))?)[.!]?)?";
     private static final Pattern[] COMPARISONS = {
             Pattern.compile("(?:" + TOO_LONG + "|" + EXCEEDED + ")[:：] *" + ACTUAL
                     + "(?: tokens)? *> *" + LIMIT + "(?: tokens)?(?: maximum)?" + END),
