@@ -49,7 +49,10 @@ public final class SummarizerOverflow {
     }
 
     private static boolean code(String value) {
-        return "context_length_exceeded".equalsIgnoreCase(value);
+        return switch (value.toLowerCase(Locale.ROOT)) {
+            case "context_length_exceeded", "context_window_exceeded", "prompt_too_long", "input_too_long" -> true;
+            default -> false;
+        };
     }
 
     private static boolean response(String body) {
@@ -67,8 +70,18 @@ public final class SummarizerOverflow {
     private static boolean explicit(String message) {
         if (message == null) return false;
         String text = message.strip().toLowerCase(Locale.ROOT);
-        return code(text) || text.matches("(?:prompt is too long|input too long|输入过长)(?:[.:：]| for model|: \\d+ tokens.*)?")
-                || text.matches("(?:this model's )?maximum context length is \\d+ tokens[.]?(?:.*(?:requested|exceed).*)?")
-                || text.matches("(?:context window|上下文长度) ?(?:exceeded|超限|超过限制)[.!。]?");
+        // 整句匹配，避免把参数错误中回显的输入或孤立的 requested 当成超限。
+        String comparison = "[:：] *\\d+(?: tokens)?(?: *> *\\d+(?: tokens)?(?: maximum)?)?";
+        return code(text)
+                || text.matches("(?:(?:prompt|input)(?: is)? too long|输入过长)(?: for model|[:：]|" + comparison + ")?[.!。]?")
+                || text.matches("(?:context (?:length|window) exceeded|上下文长度 ?(?:超限|超过限制))"
+                        + "(?:" + comparison + ")?[.!。]?")
+                || text.matches("(?:this model's )?maximum context length is \\d+ tokens[.]?"
+                        + "(?: (?:however, )?(?:you requested|your messages resulted in) \\d+ tokens"
+                        + "(?: \\(\\d+ in (?:the )?messages, \\d+ in (?:the )?completion\\))?[.]?"
+                        + "(?: please reduce the length of the messages(?: or completion)?[.]?)?)?")
+                || text.matches("(?:the )?input token count \\(\\d+\\) exceeds the maximum number of tokens allowed \\(\\d+\\)[.]?")
+                || text.matches("(?:the )?(?:input|prompt) length (?:of )?\\d+(?: tokens)? exceeds "
+                        + "(?:the )?maximum context length (?:of )?\\d+(?: tokens)?[.]?");
     }
 }

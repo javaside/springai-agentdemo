@@ -34,6 +34,47 @@ class SummarizerOverflowTest {
         assertFalse(SummarizerOverflow.isOverflow(cyclicCause()));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "{\"error\":{\"code\":\"context_window_exceeded\"}}",
+            "{\"error\":{\"type\":\"prompt_too_long\"}}",
+            "{\"code\":\"input_too_long\"}",
+            "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens. Please reduce the length of the messages.\"}}",
+            "The input token count (9000) exceeds the maximum number of tokens allowed (8192).",
+            "Context length exceeded: 9000 tokens > 8192 tokens",
+            "Input length 9000 exceeds the maximum context length of 8192 tokens.",
+            "Input is too long: 9000 tokens > 8192 maximum",
+            "上下文长度超过限制：9000 > 8192"
+    })
+    void requiresEligibleServerStatusForWithdrawal(String body) {
+        for (int status : new int[]{400, 413, 422, 401, 404, 429, 503}) {
+            var failure = new org.springframework.web.client.RestClientResponseException("error", status, "", null,
+                    body.getBytes(java.nio.charset.StandardCharsets.UTF_8), java.nio.charset.StandardCharsets.UTF_8);
+            boolean eligible = status == 400 || status == 413 || status == 422;
+            org.junit.jupiter.api.Assertions.assertEquals(eligible, SummarizerOverflow.serverRejected(failure));
+            org.junit.jupiter.api.Assertions.assertEquals(eligible, SummarizerOverflow.isOverflow(failure));
+        }
+        var translated = new RuntimeException("400 - " + body);
+        assertTrue(SummarizerOverflow.isOverflow(translated));
+        assertFalse(SummarizerOverflow.serverRejected(translated));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "{\"error\":{\"message\":\"invalid field: prompt_too_long\",\"input\":{\"code\":\"input_too_long\"}}}",
+            "{\"error\":{\"code\":\"max_tokens_exceeded\"}}",
+            "{\"error\":{\"type\":\"rate_limit_exceeded\"}}",
+            "maximum context length is 8192 tokens; requested model not found",
+            "input too long: 12 tokens echoed from prompt",
+            "invalid parameter: context length exceeded: 9000 tokens > 8192 tokens",
+            "max_tokens 9000 exceeds the maximum context length of 8192 tokens.",
+            "context length is 8192 tokens",
+            "input length 9000 exceeds the maximum file size of 8192 bytes"
+    })
+    void excludesEchoesAndUnrelatedLimits(String body) {
+        assertFalse(SummarizerOverflow.isOverflow(new RuntimeException("400 - " + body)));
+    }
+
     private static RuntimeException cyclicCause() {
         RuntimeException a = new RuntimeException("network glitch");
         RuntimeException b = new RuntimeException("retry", a);
