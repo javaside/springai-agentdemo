@@ -63,9 +63,21 @@ class RejectedInputTest {
         }
     }
 
-    @Test void preflightSurvivesRejectionOrFailedAppend() throws Exception {
-        for (boolean failWrite : List.of(false, true)) {
-            var dir = root.resolve("pre-" + failWrite);
+    @Test void echoedOverflowIsNotARejection() throws Exception {
+        var repo = new FileSessionRepository(root);
+        var echo = WebClientResponseException.create(400, "error", null,
+                "{\"error\":{\"message\":\"invalid field: context_length_exceeded\"}}".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        var agent = submit(repo, stubModel(new CopyOnWriteArrayList<>(), script(() -> Flux.error(echo))),
+                new RecordingListener(), "保留");
+        assertNull(agent.takeRejectedDraft());
+        assertEquals(List.of("保留"), sessionTexts(sessions(new FileSessionRepository(root)), "s"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"preflight", "append", "reject", "conflict"})
+    void preflightSurvivesRejectionOrFailedAppend(String stage) throws Exception {
+            boolean failWrite = !stage.equals("reject");
+            var dir = root.resolve(stage);
             var repo = new FileSessionRepository(dir);
             var service = sessions(repo);
             service.create(CreateSessionRequest.builder().id("s").build());
@@ -76,7 +88,10 @@ class RejectedInputTest {
             service.appendEvent(SessionEvent.builder().sessionId("s").message(new AssistantMessage("ok")).build());
             service.appendEvent(pending);
             var tokens = new JTokkitTokenCountEstimator();
-            var pre = new PreflightCompactionAdvisor(service, () -> 400, tokens,
+            var pre = new PreflightCompactionAdvisor(service, () -> {
+                if (stage.equals("preflight") && !dir.resolve("s.json.tmp").toFile().mkdir()) throw new AssertionError();
+                return 400;
+            }, tokens,
                     OfficialCompaction.auto(8000, p -> chunk("历史摘要"), tokens));
             var queue = new Interjections();
             var listener = new RecordingListener();
@@ -84,7 +99,8 @@ class RejectedInputTest {
             var chat = client(stubModel(prompts, script(RejectedInputTest::overflow)), service, queue).mutate()
                     .defaultAdvisors(pre, new PreflightCompactionAdvisor(service, () -> {
                         // 第二道检查在预压缩提交之后、记忆追加之前制造持续写故障。
-                        if (failWrite && !dir.resolve("s.json.tmp").toFile().mkdir()) throw new AssertionError();
+                        if (stage.equals("append") && !dir.resolve("s.json.tmp").toFile().mkdir()) throw new AssertionError();
+                        if (stage.equals("conflict")) service.appendMessage("s", new UserMessage("并发"));
                         return Integer.MAX_VALUE;
                     }, tokens, input -> { throw new AssertionError(); })).build();
             var agent = agent(service, repo, chat, listener, "s", new AtomicLong(), queue,
@@ -92,21 +108,20 @@ class RejectedInputTest {
             try (var log = new StrictSessionWriteTest.ExpectedLog()) {
                 agent.submit("正文");
                 awaitTurnEnd(listener);
-                assertEquals(failWrite ? 1 : 0, log.failures());
+                assertEquals(stage.equals("append") || stage.equals("preflight") ? 1 : 0, log.failures());
             }
+            var reopened = sessions(new FileSessionRepository(dir));
+            var events = reopened.getEvents("s");
+            assertEquals(1, events.stream().filter(e -> pending.getId().equals(e.getId())).count(), stage);
+            assertEquals(!stage.equals("preflight"), reopened.getActiveMessages("s").stream().anyMatch(m -> m.getText().contains("历史摘要")));
+            assertEquals(stage.equals("conflict") ? "并发" : "待发", events.get(events.size() - 1).getMessage().getText());
             assertEquals(failWrite ? 0 : 1, prompts.size());
             assertEquals("正文", agent.takeRejectedDraft());
-            var reopened = sessions(new FileSessionRepository(dir));
-            assertTrue(reopened.getActiveMessages("s").stream().anyMatch(m -> m.getText().contains("历史摘要")));
-            if (failWrite) {
-                assertEquals(List.of("待发"), agent.pendingInterjectionTexts());
-                assertEquals("待发", agent.takeBackLastInterjection().orElseThrow());
-            } else {
-                var events = reopened.getEvents("s");
-                assertEquals(pending.getId(), events.get(events.size() - 1).getId());
+            assertTrue(agent.pendingInterjectionTexts().isEmpty());
+            if (!failWrite) {
                 assertEquals("待发\n\n正文", lastMsg(prompts.get(0)).getText());
+                assertEquals(1, prompts.get(0).getInstructions().stream().filter(m -> m.getText().contains("待发")).count());
             }
-        }
     }
 
     @Test void shortInputAfterRejection() throws Exception {

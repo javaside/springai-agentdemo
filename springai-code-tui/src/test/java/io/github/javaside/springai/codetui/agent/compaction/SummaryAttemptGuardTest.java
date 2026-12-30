@@ -80,6 +80,41 @@ class SummaryAttemptGuardTest {
         assertEquals(3, calls.get());
     }
 
+    @Test void transientContextWindowIsRetried() {
+        var model = guard.wrap("s", "p", "m", 100, p -> {
+            calls.incrementAndGet();
+            throw org.springframework.web.reactive.function.client.WebClientResponseException.create(
+                    503, "context window unavailable", null, new byte[0], null);
+        });
+        for (int i = 0; i < 2; i++) assertThrows(RuntimeException.class, () -> model.call(new Prompt("a")));
+        assertEquals(2, calls.get());
+    }
+
+    @Test void deepSeekNativeAndThinkingOptions() {
+        var provider = new io.github.javaside.springai.codetui.agent.llm.DeepSeekProvider(null);
+        var model = guard.wrap("s", "deepseek", "m", 100, limited);
+        for (String effort : new String[]{"", "low", "high"}) {
+            for (int i = 0; i < 2; i++) {
+                var nativeOptions = effort.isEmpty() ? provider.options("m") : provider.options("m",
+                        io.github.javaside.springai.codetui.agent.thinking.ThinkingConfig.enabledEffort(effort));
+                var options = nativeOptions.mutate().maxTokens(8192).build();
+                assertThrows(SummaryAttemptGuard.Failure.class, () -> model.call(new Prompt("a", options)));
+            }
+        }
+        assertEquals(3, calls.get());
+    }
+
+    @Test void javaTimeExtraBodyIsStableButOpaqueOptionsNeverCollide() {
+        var model = guard.wrap("s", "p", "m", 100, limited);
+        for (Object value : java.util.List.of(java.time.Duration.ZERO, java.time.Duration.ZERO,
+                java.time.Duration.ofSeconds(1), java.time.Instant.EPOCH, java.time.Instant.EPOCH,
+                new Object(), new Object())) {
+            var options = OpenAiChatOptions.builder().extraBody(java.util.Map.of("timeout", value)).build();
+            assertThrows(SummaryAttemptGuard.Failure.class, () -> model.call(new Prompt("a", options)));
+        }
+        assertEquals(5, calls.get());
+    }
+
     @Test
     void transientAndCancellationAreNeverCached() {
         var model = guard.wrap("s", "p", "m", 100, p -> {

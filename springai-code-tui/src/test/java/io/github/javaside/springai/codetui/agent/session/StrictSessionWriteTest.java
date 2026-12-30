@@ -37,6 +37,40 @@ public class StrictSessionWriteTest {
         }
     }
 
+    @Test void foldCannotOverwriteDivergedDisk(@TempDir Path dir) throws Exception {
+        var repo = new FileSessionRepository(dir);
+        repo.save(Session.builder().id("s").build());
+        var pending = SessionEvent.builder().sessionId("s").message(new UserMessage("原件")).build();
+        repo.appendEvent(pending);
+        try (var append = repo.trackUser("s"); var log = new ExpectedLog()) {
+            append.fold(pending, 1);
+            var disk = dir.resolve("s.json");
+            String changed = Files.readString(disk).replace("原件", "另一个版本");
+            Files.writeString(disk, changed);
+            var user = UserMessage.builder().text("合并").metadata(java.util.Map.of(
+                    FileSessionRepository.TURN_TOKEN, append.token())).build();
+            assertThrows(IllegalStateException.class,
+                    () -> repo.appendEvent(SessionEvent.builder().sessionId("s").message(user).build()));
+            assertEquals(1, log.failures());
+            assertEquals(changed, Files.readString(disk));
+        }
+    }
+
+    @Test void strictWriteNeverFollowsTemporaryLink(@TempDir Path dir) throws Exception {
+        var repo = new FileSessionRepository(dir);
+        repo.save(Session.builder().id("s").build());
+        var original = dir.resolve("s.json");
+        var before = Files.readString(original);
+        Files.createSymbolicLink(dir.resolve("s.json.tmp"), original);
+        try (var log = new ExpectedLog()) {
+            var event = SessionEvent.builder().sessionId("s").message(new UserMessage("不能覆盖")).build();
+            assertThrows(IllegalStateException.class, () -> repo.appendEvents("s", List.of(event), 0));
+            assertEquals(1, log.failures());
+            assertEquals(before, Files.readString(original));
+            assertEquals(0, repo.getEventVersion("s"));
+        }
+    }
+
     @Test void trackedUserAppendAndWithdrawalAreStrict(@TempDir Path dir) throws Exception {
         var repo = new FileSessionRepository(dir);
         repo.save(Session.builder().id("s").build());

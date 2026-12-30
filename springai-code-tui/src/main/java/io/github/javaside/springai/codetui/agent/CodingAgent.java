@@ -652,15 +652,8 @@ public final class CodingAgent implements SubmitHandler {
         // 出站净化（层①补丁）：若历史尾部残留一条 user（gpt 回合 after() 抛 No session ID 致 assistant 未落盘，
         // 见 SessionMemoryAdvisor 与 SessionEvents.collapseConsecutiveSameRole），advisor.before 会在其后再追加本回合
         // 新 user → 两条连续 user → DeepSeek 400（模型都没跑，出站 sanitize 与流式守卫都够不到）。此处把尾部残留 user
-        // 折进出站消息、并从会话删除，断开该 400 循环。sanitize 已把任何尾部连续 user 折成一条，故最多折一次即净。
+        // 折进出站消息。文件仓库直到追加成功才替换原件。
         String sidSnapshot = sessionId;
-        List<SessionEvent> pending = new java.util.ArrayList<>();
-        try {
-            effectiveText = foldTrailingUserIntoOutbound(sidSnapshot, effectiveText, pending);
-        } catch (RuntimeException conflict) {
-            rejectInput(turnId, text, RESIDUE);
-            return reactor.core.Disposables.disposed();
-        }
         // 一次性快照激活 provider：client / options / grounding / 能力全部由同一个 provider 派生并<b>留在 defer 外</b>
         // （若随每轮重订阅重取，退避等待期 /model 切换会让续跑轮能力快照与冻结的 provider 漂移——同回合模型漂移的小号版）；
         // permissionMode() 是运行期值（Shift+Tab），留在 defer 内每轮现取。
@@ -691,7 +684,15 @@ public final class CodingAgent implements SubmitHandler {
                 ? files.trackUser(sidSnapshot) : null);
         var toolTurn = new ToolTurn(part -> tokenCountEstimator.estimate(part));
         measuring.set(toolTurn);
-        String effectiveOutbound = effectiveText;   // 重放表达式恒从 submit 闭包原始值重建（composeResumeUser 唯一输入）
+        List<SessionEvent> pending = new java.util.ArrayList<>();
+        String effectiveOutbound;
+        try {
+            effectiveOutbound = foldTrailingUserIntoOutbound(sidSnapshot, effectiveText, pending, attempt.append);
+        } catch (RuntimeException conflict) {
+            if (attempt.append != null) attempt.append.close();
+            rejectInput(turnId, text, RESIDUE);
+            return reactor.core.Disposables.disposed();
+        }
         // 组装/订阅整体移入 defer：续跑重订阅 = 每轮经 defer 重建 spec（同一 chatClientResponse Flux 实例二次
         // 订阅抛 IllegalStateException: No StreamAdvisors——defer 内重建是重订阅安全的唯一形态，V1 实证）。
         // ⚠ 不再有外层 catch：组装异常变成 error 信号由 doOnError 统一处理（保留 catch 会双发 listener.onError）。
@@ -851,50 +852,24 @@ public final class CodingAgent implements SubmitHandler {
     }
 
     private static boolean inputOverflow(Throwable cause) {
-        for (int i = 0; cause != null && i < 8; i++, cause = cause.getCause()) {
-            if (cause instanceof CancellationException || cause instanceof java.io.IOException) return false;
-            // 包装异常可能回显请求文本；只信模型端参数/长度拒绝响应，不把限流或网关错误当作拒收。
-            int status;
-            String message;
-            if (cause instanceof org.springframework.web.reactive.function.client.WebClientResponseException web) {
-                status = web.getStatusCode().value();
-                message = web.getResponseBodyAsString();
-            } else if (cause instanceof com.openai.errors.OpenAIServiceException sdk) {
-                status = sdk.statusCode();
-                message = sdk.getMessage();
-            } else {
-                continue;
-            }
-            if ((status != 400 && status != 413 && status != 422) || message == null) return false;
-            String value = message.toLowerCase(java.util.Locale.ROOT);
-            if (value.contains("context_length_exceeded") || value.contains("prompt is too long")
-                    || value.contains("input too long") || value.contains("输入过长")
-                    || (value.contains("maximum context length") && (value.contains("exceed")
-                    || value.contains("requested")))) return true;
-        }
-        return false;
+        return io.github.javaside.springai.codetui.agent.compaction.SummarizerOverflow.serverRejected(cause);
     }
 
     private boolean handleRejection(Throwable cause, Attempt attempt, String sid, long turnId, String text,
                                     List<SessionEvent> pending, int subscription) {
         boolean local = cause instanceof io.github.javaside.springai.codetui.agent.llm.RequestBudgetChatModel.Rejected;
         boolean failed = attempt.append != null && (attempt.append.failed() || "无法唯一关联用户输入".equals(cause.getMessage()));
+        if (subscription == 1 && !pending.isEmpty() && attempt.append != null && attempt.append.receipt() == null) {
+            // 预压缩或记忆追加失败：解除临时视图即可，不能用旧快照覆盖磁盘或复制到 held。
+            attempt.append.close();
+            rejectInput(turnId, text, cause.getMessage() + "。" + RESIDUE);
+            return true;
+        }
         if (!failed && !local && !(attempt.started && inputOverflow(cause))) return false;
         if (subscription == 1 && !attempt.followUp && attempt.output) return false;
         if (subscription > 1 || attempt.followUp) {
             if (subscription > 1) purgeBlankUserEvents(sid);
             rejectInput(turnId, null, "续轮已停止，请先整理上下文。" + cause.getMessage());
-            return true;
-        }
-        if (attempt.append != null && attempt.append.failedBeforeCommit() && !pending.isEmpty()) {
-            // 折叠已经落盘，但合并后的 USER 没有提交；磁盘仍可能不可写，不覆盖预压缩或并发事件。
-            if (activeTurnId.get() == turnId && sid.equals(sessionId)) {
-                for (var event : pending) {
-                    String original = event.getMessage().getText();
-                    if (original != null && !original.isBlank()) held.addLast(original);
-                }
-            }
-            rejectInput(turnId, text, "原待发内容仅暂存在内存，请用 Ctrl+Z 取回。" + RESIDUE);
             return true;
         }
         var receipt = attempt.append == null ? null : attempt.append.receipt();
@@ -1206,7 +1181,8 @@ public final class CodingAgent implements SubmitHandler {
      * service/仓库缺失（测试桩）时静默跳过。因 {@link SessionEvents#collapseConsecutiveSameRole} 已把尾部连续 user 折成一条，
      * 这里最多折一次即可清空边界。
      */
-    private String foldTrailingUserIntoOutbound(String sid, String outbound, List<SessionEvent> pending) {
+    private String foldTrailingUserIntoOutbound(String sid, String outbound, List<SessionEvent> pending,
+                                                FileSessionRepository.UserAppend append) {
         if (sessionService == null || sessionRepository == null) {
             return outbound;
         }
@@ -1221,7 +1197,9 @@ public final class CodingAgent implements SubmitHandler {
         }
         String prevText = prevUser.getText();
         pending.add(last);
-        if (!sessionRepository.replaceEvents(sid, List.copyOf(events.subList(0, events.size() - 1)), version)) {
+        if (append != null) {
+            append.fold(last, version);
+        } else if (!sessionRepository.replaceEvents(sid, List.copyOf(events.subList(0, events.size() - 1)), version)) {
             throw new IllegalStateException(RESIDUE);
         }
         return (prevText == null || prevText.isBlank()) ? outbound : prevText + "\n\n" + outbound;

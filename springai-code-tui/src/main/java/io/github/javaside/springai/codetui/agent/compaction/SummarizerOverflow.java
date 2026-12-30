@@ -1,30 +1,74 @@
 package io.github.javaside.springai.codetui.agent.compaction;
 
+import com.openai.errors.OpenAIServiceException;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.Locale;
+import java.util.concurrent.CancellationException;
 
-/** 仅将明确的摘要超限交给 SummaryAttemptGuard 去重；网络、限流和鉴权错误不能阻止重试。 */
-final class SummarizerOverflow {
-
-    /** cause chain 遍历深度上限(防环)。 */
-    private static final int MAX_CAUSE_DEPTH = 8;
-
-    private static final String[] OVERFLOW_MARKERS = {
-            "context_length_exceeded", "prompt is too long", "maximum context length",
-            "input too long", "context window", "最大上下文", "上下文长度", "输入过长",
-    };
+/** 主请求撤回只信服务端；同步摘要还兼容 Spring AI 转译后的明确错误。 */
+public final class SummarizerOverflow {
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private SummarizerOverflow() { }
 
+    public static boolean serverRejected(Throwable failure) {
+        return classify(failure, false);
+    }
+
     static boolean isOverflow(Throwable failure) {
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
-            String message = current.getMessage();
-            if (message == null) continue;
-            String lower = message.toLowerCase(Locale.ROOT);
-            for (String marker : OVERFLOW_MARKERS) {
-                if (lower.contains(marker)) return true;
+        return classify(failure, true);
+    }
+
+    private static boolean classify(Throwable failure, boolean summary) {
+        boolean translated = false;
+        for (int depth = 0; failure != null && depth < 8; depth++, failure = failure.getCause()) {
+            if (failure instanceof CancellationException || failure instanceof java.io.IOException
+                    || failure instanceof InterruptedException) return false;
+            if (failure instanceof WebClientResponseException web) {
+                return eligible(web.getStatusCode().value()) && response(web.getResponseBodyAsString());
             }
+            if (failure instanceof RestClientResponseException rest) {
+                return eligible(rest.getStatusCode().value()) && response(rest.getResponseBodyAsString());
+            }
+            if (failure instanceof OpenAIServiceException sdk) {
+                return eligible(sdk.statusCode()) && (code(sdk.code().orElse("")) || explicit(sdk.getMessage()));
+            }
+            if (!summary || failure.getMessage() == null) continue;
+            String text = failure.getMessage().strip();
+            if (text.matches("(?is)^(?:http(?: status)?[ :]+)?(?:5\\d\\d|429|401|403)\\b.*")) return false;
+            translated |= response(text.replaceFirst("^(?:400|413|422)\\s*-\\s*", ""));
         }
-        return false;
+        return translated;
+    }
+
+    private static boolean eligible(int status) {
+        return status == 400 || status == 413 || status == 422;
+    }
+
+    private static boolean code(String value) {
+        return "context_length_exceeded".equalsIgnoreCase(value);
+    }
+
+    private static boolean response(String body) {
+        if (body == null || !body.stripLeading().startsWith("{")) return explicit(body);
+        try {
+            var root = JSON.readTree(body);
+            var error = root.has("error") ? root.path("error") : root;
+            return code(error.path("code").asString("")) || code(error.path("type").asString(""))
+                    || explicit(error.path("message").asString(""));
+        } catch (RuntimeException malformed) {
+            return false;
+        }
+    }
+
+    private static boolean explicit(String message) {
+        if (message == null) return false;
+        String text = message.strip().toLowerCase(Locale.ROOT);
+        return code(text) || text.matches("(?:prompt is too long|input too long|输入过长)(?:[.:：]| for model|: \\d+ tokens.*)?")
+                || text.matches("(?:this model's )?maximum context length is \\d+ tokens[.]?(?:.*(?:requested|exceed).*)?")
+                || text.matches("(?:context window|上下文长度) ?(?:exceeded|超限|超过限制)[.!。]?");
     }
 }

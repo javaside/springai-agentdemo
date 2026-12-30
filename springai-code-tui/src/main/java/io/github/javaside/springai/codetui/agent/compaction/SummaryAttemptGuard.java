@@ -25,6 +25,14 @@ public final class SummaryAttemptGuard {
             .visibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY)
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .build();
+    // Jackson 3 内建 Java 时间类型支持。仍读取全部字段，不能退回仅公共 getter 的不完整指纹。
+    private static final tools.jackson.databind.json.JsonMapper FALLBACK = tools.jackson.databind.json.JsonMapper.builder()
+            .disable(tools.jackson.databind.MapperFeature.USE_ANNOTATIONS)
+            .changeDefaultVisibility(v -> v.withVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.NONE)
+                    .withVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY))
+            .enable(tools.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS,
+                    tools.jackson.databind.SerializationFeature.FAIL_ON_EMPTY_BEANS)
+            .build();
     private final LinkedHashSet<String> rejected = new LinkedHashSet<>();
 
     public ChatModel wrap(String sessionId, String provider, String modelId, long capacity, ChatModel delegate) {
@@ -67,8 +75,12 @@ public final class SummaryAttemptGuard {
             try {
                 fields(digest, OPTIONS.writeValueAsString(options));
             } catch (JsonProcessingException | RuntimeException unsupported) {
-                // 无法确认配置相同就不去重，也不记录可能含敏感信息的序列化异常。
-                return null;
+                try {
+                    fields(digest, "jackson3", FALLBACK.writeValueAsString(options));
+                } catch (RuntimeException opaque) {
+                    // 无法确认配置相同就不去重，也不记录可能含敏感信息的序列化异常。
+                    return null;
+                }
             }
             fields(digest, options.getClass().getName(), options.getModel(), options.getMaxTokens(),
                     options.getTemperature(), options.getTopP(), options.getTopK(), options.getFrequencyPenalty(),
