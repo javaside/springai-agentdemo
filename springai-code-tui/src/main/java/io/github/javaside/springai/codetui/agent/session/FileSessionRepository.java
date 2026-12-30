@@ -123,6 +123,31 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
 
     // ── SessionRepository：事件日志 ─────────────────────────────────────
 
+    // 令牌随 USER 元数据穿过 advisor 调度边界；只在本次订阅期间接受一次同会话追加。
+    public static final String TURN_TOKEN = "codetui.userTurn";
+    private final Map<String, UserAppend> tracking = new ConcurrentHashMap<>();
+
+    public final class UserAppend implements AutoCloseable {
+        private final String sessionId;
+        private final String token = java.util.UUID.randomUUID().toString();
+        private volatile Receipt receipt;
+        private volatile boolean failed;
+
+        private UserAppend(String sessionId) { this.sessionId = sessionId; }
+        public String token() { return token; }
+        public Receipt receipt() { return failed ? null : receipt; }
+        public boolean failed() { return failed; }
+        @Override public void close() { tracking.remove(token, this); }
+    }
+
+    public record Receipt(String id, long version) { }
+
+    public UserAppend trackUser(String sid) {
+        var append = new UserAppend(sid);
+        tracking.put(append.token, append);
+        return append;
+    }
+
     @Override
     public void appendEvent(SessionEvent event) {
         String sessionId = event.getSessionId();
@@ -134,7 +159,22 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             List<SessionEvent> newEvents = new ArrayList<>(base.events());
             newEvents.add(event);
             SessionData data = base.withEvents(newEvents);
-            persist(data);
+            if (event.getMessage() instanceof UserMessage user && user.getMetadata().get(TURN_TOKEN) instanceof String token) {
+                UserAppend append = tracking.get(token);
+                if (append == null || !id.equals(append.sessionId) || append.receipt != null || append.failed) {
+                    if (append != null) append.failed = true;
+                    throw new IllegalStateException("无法唯一关联用户输入");
+                }
+                try {
+                    persist(data, true);
+                    append.receipt = new Receipt(event.getId(), data.version());
+                } catch (RuntimeException failure) {
+                    append.failed = true;
+                    throw failure;
+                }
+            } else {
+                persist(data);
+            }
             return data;
         });
     }

@@ -37,6 +37,37 @@ public class StrictSessionWriteTest {
         }
     }
 
+    @Test void trackedUserAppendAndWithdrawalAreStrict(@TempDir Path dir) throws Exception {
+        var repo = new FileSessionRepository(dir);
+        repo.save(Session.builder().id("s").build());
+        var tmp = dir.resolve("s.json.tmp");
+        try (var log = new ExpectedLog()) {
+            for (boolean failAppend : List.of(true, false)) {
+                try (var append = repo.trackUser("s")) {
+                    var user = UserMessage.builder().text("待发").metadata(java.util.Map.of(
+                            FileSessionRepository.TURN_TOKEN, append.token())).build();
+                    var event = SessionEvent.builder().sessionId("s").message(user).build();
+                    if (!failAppend) repo.appendEvent(event);
+                    Files.createDirectory(tmp);
+                    if (failAppend) {
+                        assertThrows(IllegalStateException.class, () -> repo.appendEvent(event));
+                        assertNull(append.receipt());
+                    } else {
+                        assertEquals(event.getId(), append.receipt().id());
+                        assertThrows(IllegalStateException.class, () -> repo.replaceEvents("s", List.of(), append.receipt().version()));
+                    }
+                    Files.deleteIfExists(tmp);
+                    for (var source : List.of(repo, new FileSessionRepository(dir))) {
+                        assertEquals(failAppend ? 0 : 1, source.getEventVersion("s"));
+                        assertEquals(failAppend ? List.of() : List.of(event.getId()),
+                                source.findEvents("s", EventFilter.all()).stream().map(SessionEvent::getId).toList());
+                    }
+                }
+            }
+            assertEquals(2, log.failures());
+        }
+    }
+
     // patch 的 ExpectedLog 只接 JUL；本仓库同步写 SLF4J，直接捕获 Logback 事件。
     public static final class ExpectedLog extends ListAppender<ILoggingEvent> implements AutoCloseable {
         private final Logger logger = (Logger) LoggerFactory.getLogger(FileSessionRepository.class);

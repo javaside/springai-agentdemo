@@ -75,6 +75,11 @@ import org.springaicommunity.agent.tools.TodoWriteTool.Todos;
 import org.springaicommunity.agent.utils.AgentEnvironment;
 import io.micrometer.observation.ObservationRegistry;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
+import reactor.core.publisher.Flux;
 import org.springframework.ai.chat.client.advisor.ToolCallingAdvisor;
 import org.springframework.ai.session.DefaultSessionService;
 import org.springframework.ai.session.SessionRepository;
@@ -144,6 +149,22 @@ import java.util.List;
  * 只是越界前会停下来问一次。
  */
 public final class AgentTools {
+    // 贴在记忆写入内侧，工具循环可能吞掉 tool_calls 帧，不能只看最终 UI 文本。
+    static final class UserWriteGuard implements StreamAdvisor {
+        @Override public String getName() { return "userWriteGuard"; }
+        @Override public int getOrder() { return org.springframework.core.Ordered.HIGHEST_PRECEDENCE + 1001; }
+        @Override public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
+            if (!(request.context().get(FileSessionRepository.TURN_TOKEN) instanceof CodingAgent.Attempt attempt)) {
+                return chain.nextStream(request);
+            }
+            if (attempt.append != null && attempt.append.receipt() == null) {
+                return Flux.error(new IllegalStateException("无法唯一关联用户输入"));
+            }
+            if (attempt.started) attempt.followUp = true;
+            attempt.started = true;
+            return chain.nextStream(request).doOnNext(response -> attempt.output = true);
+        }
+    }
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AgentTools.class);
 
@@ -895,7 +916,7 @@ public final class AgentTools {
                     // memoryAdvisor（会话记忆）+ 空流守卫（order +1001，紧邻 memoryAdvisor 内侧）：修复切 gpt 时
                     // SessionMemoryAdvisor.after() 因模型空流拿不到 session id 而抛 No session ID（见 SessionIdStreamGuardAdvisor）。
                     // 排列顺序不决定执行序（由 getOrder 决定）；守卫在 DeepSeek 上流非空即永不触发、零回归。
-                    .defaultAdvisors(preflightCompaction, memoryAdvisor, new SessionIdStreamGuardAdvisor())
+                    .defaultAdvisors(preflightCompaction, memoryAdvisor, new UserWriteGuard(), new SessionIdStreamGuardAdvisor())
                     .build();
             clients.put(provider.id(), c);
         }

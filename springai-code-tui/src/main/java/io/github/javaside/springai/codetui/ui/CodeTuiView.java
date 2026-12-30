@@ -1081,6 +1081,14 @@ public final class CodeTuiView extends InlineApp {
             // 不接住的话它会一直躺在队列里，直到下次发消息才被捎走、且那时 anchor 语义已不对。
             // ⚠ 只取未送达的：已送达那条归 handleComplete 补历史，抢走会让同一句话发两遍。
             // ⚠ 排在 pollQueued 之前——插话在时序上更早。
+            if (onSubmit instanceof io.github.javaside.springai.codetui.agent.CodingAgent agent) {
+                String draft = agent.takeRejectedDraft();
+                if (draft != null) {
+                    appendRefillToInput(draft);
+                    if (agent.pendingInterjections() > 0) state.setNotice("插话已暂存，按 Ctrl+Z 逐条取回确认");
+                    return computeFollowUpFlags();
+                }
+            }
             List<String> leftover = onSubmit.takePendingInterjections();
             if (!leftover.isEmpty()) {
                 releaseBrake();

@@ -15,7 +15,19 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
+import static io.github.javaside.springai.codetui.agent.CodingAgentTurnResumeTest.*;
+
 class InterjectionHistoryTest {
+    @Test void rejectedRestoresOriginalEvent(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var repo = new io.github.javaside.springai.codetui.agent.session.FileSessionRepository(dir);
+        repo.save(org.springframework.ai.session.Session.builder().id("s").build());
+        var prior = ev("s", new UserMessage(InterjectingChatModel.wrapText("预存")));
+        repo.appendEvent(prior);
+        var prompts = new ArrayList<org.springframework.ai.chat.prompt.Prompt>();
+        RejectedInputTest.submit(repo, stubModel(prompts, script(RejectedInputTest::overflow)), new RecordingListener(), "拒绝");
+        assertEquals(prior.getMessage().getText() + "\n\n拒绝", lastMsg(prompts.get(0)).getText());
+        assertEquals(List.of(prior.getId()), sessions(repo).getEvents("s").stream().map(SessionEvent::getId).toList());
+    }
 
     /**
      * 造一条「anchor 不在末尾」的历史：末尾还有 assistant 收尾，故「插在 anchor 后」≠「追加末尾」。
