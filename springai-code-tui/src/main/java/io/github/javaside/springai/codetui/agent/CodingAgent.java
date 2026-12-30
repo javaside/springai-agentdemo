@@ -184,8 +184,13 @@ public final class CodingAgent implements SubmitHandler {
     }
     @Override public List<String> toolStatus() {
         if (subagentRunner == null || subagentRunner.dispatch() == null) return List.of("未装配工具目录");
-        var dispatch = subagentRunner.dispatch();
-        return dispatch.describe(capturePreset().plan());
+        var turn = capturePreset();
+        var preset = turn.preset();
+        var lines = new java.util.ArrayList<String>();
+        lines.add("工具清单 · " + preset.name() + " (" + preset.id() + ")");
+        lines.add("────────────────────────────────────");
+        lines.addAll(subagentRunner.dispatch().describe(turn.plan()));
+        return List.copyOf(lines);
     }
 
     @Override public String searchStatus() {

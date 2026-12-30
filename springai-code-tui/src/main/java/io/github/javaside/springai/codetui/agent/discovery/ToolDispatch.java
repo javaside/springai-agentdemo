@@ -90,13 +90,20 @@ public final class ToolDispatch {
         if (plan.direct().stream().anyMatch(entry -> entry.name().equals(SEARCH))) {
             lines.add("工具检索：" + status());
         }
-        for (var entry : plan.direct()) lines.add("常驻  " + entry.name() + " · " + plan.reasons().get(entry.name()));
-        for (var entry : plan.candidates()) lines.add("按需  " + entry.name() + " · " + plan.reasons().get(entry.name()));
-        for (var entry : plan.excluded()) {
-            String reason = plan.reasons().get(entry.name());
-            if (reason.endsWith("搜索关闭")) lines.add("不可用  " + entry.name() + " · " + reason);
-        }
+        appendGroup(lines, "常驻工具", plan.direct(), plan.reasons());
+        appendGroup(lines, "按需工具", plan.candidates(), plan.reasons());
+        // 仅解释搜索关闭导致的不可用项，不展示被隐藏或拒绝的工具。
+        var unavailable = plan.excluded().stream()
+                .filter(entry -> plan.reasons().get(entry.name()).endsWith("搜索关闭")).toList();
+        appendGroup(lines, "不可用工具", unavailable, plan.reasons());
+        if (lines.isEmpty()) lines.add("当前没有可用工具");
         return List.copyOf(lines);
+    }
+
+    private static void appendGroup(List<String> lines, String title, List<Entry> entries, Map<String, String> reasons) {
+        if (entries.isEmpty()) return;
+        lines.add(title + " (" + entries.size() + ")");
+        for (var entry : entries) lines.add("  " + entry.name() + " · " + reasons.get(entry.name()));
     }
     public McpDiscoveryAdvisor advisor() {
         return discovery.open();

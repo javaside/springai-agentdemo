@@ -160,7 +160,10 @@ class ToolSearchWireTest {
                     assertTrue(requests.get(8).contains("Grep"), "所有模式应覆盖 tools.json 的单工具偏好");
                     assertFalse(requests.get(8).contains("mcp__secret__demo"));
                     assertFalse(agent.toolCosts().stream().anyMatch(c -> c.deferred()));
-                    assertTrue(agent.toolStatus().stream().anyMatch(line -> line.startsWith("常驻") && line.contains(NAME)));
+                    var all = agent.toolStatus();
+                    assertEquals("工具清单 · 所有 (all)", all.get(0));
+                    assertFalse(all.stream().anyMatch(line -> line.startsWith("按需工具")));
+                    assertTrue(all.contains("  " + NAME + " · 预设来源配置"));
                 } finally { release.countDown(); runner.shutdownBackground(); }
                 agent.presets().select("minimal",false);
                 agent.submit("minimal");
@@ -168,7 +171,11 @@ class ToolSearchWireTest {
                 assertTrue(listener.errors.isEmpty());
                 assertEquals(List.of("Bash", "Edit", "Read", "Write"), requests.get(9).stream().sorted().toList());
                 assertFalse(agent.toolStatus().toString().contains(entry));
-                assertAll(() -> assertEquals(4, agent.toolStatus().size()),
+                var minimal = agent.toolStatus();
+                assertEquals("工具清单 · 极简 (minimal)", minimal.get(0));
+                assertTrue(minimal.contains("常驻工具 (4)"));
+                assertFalse(minimal.stream().anyMatch(line -> line.startsWith("按需工具")));
+                assertAll(() -> assertEquals(4, minimal.stream().filter(s -> s.endsWith(" · 预设单工具配置")).count()),
                         () -> assertFalse(agent.toolStatus().toString().contains("工具检索：")),
                         () -> assertEquals("", agent.searchStatus()));
                 agent.presets().select("dev",false);
@@ -229,12 +236,14 @@ class ToolSearchWireTest {
             mcp.reload(McpConfigLoader.loadAll(null, implicit));
             mcp.addConnectedForTest("legacy", List.of(tool("mcp__legacy__ping")));
             var initial = agent.toolStatus();
-            assertTrue(initial.stream().anyMatch(line -> line.startsWith("按需") && line.contains("mcp__legacy__ping")));
+            assertEquals("工具清单 · 开发 (dev)", initial.get(0));
+            assertTrue(initial.contains("按需工具 (1)"));
+            assertEquals("  mcp__legacy__ping · 来源默认", initial.get(initial.indexOf("按需工具 (1)") + 1));
             assertTrue(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(open)));
             agent.presets().select("dev",false);
             assertEquals(initial, agent.toolStatus(), "默认启动与显式开发模式必须一致");
             agent.presets().select("all",false);
-            assertTrue(agent.toolStatus().stream().anyMatch(line -> line.startsWith("常驻") && line.contains("mcp__legacy__ping")));
+            assertTrue(agent.toolStatus().contains("  mcp__legacy__ping · 预设来源配置"));
             assertFalse(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(open)));
         } finally {
             server.stop(0);
