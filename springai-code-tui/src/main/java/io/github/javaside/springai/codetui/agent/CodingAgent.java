@@ -29,6 +29,7 @@ import org.springframework.ai.tool.ToolCallback;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectingChatModel;
 import io.github.javaside.springai.codetui.agent.interjection.InterjectionText;
 import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionStrategy;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
 import io.github.javaside.springai.codetui.agent.goal.GoalEvaluationRunner;
 import io.github.javaside.springai.codetui.agent.goal.GoalEvaluator;
 import io.github.javaside.springai.codetui.agent.goal.GoalManager;
@@ -651,8 +652,8 @@ public final class CodingAgent implements SubmitHandler {
         // 出站净化（层①补丁）：若历史尾部残留一条 user（gpt 回合 after() 抛 No session ID 致 assistant 未落盘，
         // 见 SessionMemoryAdvisor 与 SessionEvents.collapseConsecutiveSameRole），advisor.before 会在其后再追加本回合
         // 新 user → 两条连续 user → DeepSeek 400（模型都没跑，出站 sanitize 与流式守卫都够不到）。此处把尾部残留 user
-        // 折进出站消息、并从会话删除，断开该 400 循环。sanitize 已把任何尾部连续 user 折成一条，故最多折一次即净。
-        effectiveText = foldTrailingUserIntoOutbound(sessionId, effectiveText);
+        // 折进出站消息。文件仓库直到追加成功才替换原件。
+        String sidSnapshot = sessionId;
         // 一次性快照激活 provider：client / options / grounding / 能力全部由同一个 provider 派生并<b>留在 defer 外</b>
         // （若随每轮重订阅重取，退避等待期 /model 切换会让续跑轮能力快照与冻结的 provider 漂移——同回合模型漂移的小号版）；
         // permissionMode() 是运行期值（Shift+Tab），留在 defer 内每轮现取。
@@ -679,10 +680,19 @@ public final class CodingAgent implements SubmitHandler {
         ModelCapabilities capabilities = capabilitiesSnapshot();
         // 会话 id 快照：defer 体内（reactive 线程）读 volatile sessionId，而 /clear 在 UI 线程换 id——
         // 与 handleErrorWithRetryPrefix 等处的快照纪律对齐，本回合 toolContext 与记忆键取同一 id、不撕裂。
-        String sidSnapshot = sessionId;
+        var attempt = new Attempt(sessionRepository instanceof FileSessionRepository files
+                ? files.trackUser(sidSnapshot) : null);
         var toolTurn = new ToolTurn(part -> tokenCountEstimator.estimate(part));
         measuring.set(toolTurn);
-        String effectiveOutbound = effectiveText;   // 重放表达式恒从 submit 闭包原始值重建（composeResumeUser 唯一输入）
+        List<SessionEvent> pending = new java.util.ArrayList<>();
+        String effectiveOutbound;
+        try {
+            effectiveOutbound = foldTrailingUserIntoOutbound(sidSnapshot, effectiveText, pending, attempt.append);
+        } catch (RuntimeException conflict) {
+            if (attempt.append != null) attempt.append.close();
+            rejectInput(turnId, text, RESIDUE);
+            return reactor.core.Disposables.disposed();
+        }
         // 组装/订阅整体移入 defer：续跑重订阅 = 每轮经 defer 重建 spec（同一 chatClientResponse Flux 实例二次
         // 订阅抛 IllegalStateException: No StreamAdvisors——defer 内重建是重订阅安全的唯一形态，V1 实证）。
         // ⚠ 不再有外层 catch：组装异常变成 error 信号由 doOnError 统一处理（保留 catch 会双发 listener.onError）。
@@ -712,7 +722,10 @@ public final class CodingAgent implements SubmitHandler {
                 }
             }
             var spec = client.prompt();
-            if (outboundUser != null) {
+            if (resub == 1 && attempt.append != null) {
+                spec = spec.user(u -> u.text(outboundUser).metadata(Map.of(
+                        FileSessionRepository.TURN_TOKEN, attempt.append.token())));
+            } else if (outboundUser != null) {
                 spec = spec.user(outboundUser);
             }
             // 只在本轮有已授权的延迟工具时替代默认工具循环。
@@ -752,7 +765,8 @@ public final class CodingAgent implements SubmitHandler {
                             SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, sidSnapshot,
                             MediaExternalizingCallback.CAPABILITIES_KEY, capabilities))   // 冻结「发起本回合的模型」能力
                     // 会话记忆键：SessionMemoryAdvisor 按此解析/自动创建会话（值即 chat_memory_conversation_id）
-                    .advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, sidSnapshot))
+                    .advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, sidSnapshot)
+                            .param(FileSessionRepository.TURN_TOKEN, attempt))
                     .stream().chatClientResponse().doFinally(signal -> { if (disposable != null) disposable.close(); });
         })
                 // 阻塞准备段与 advisor 链不跑在 parallel 调度器；位置必须在 defer 与 retryWhen 之间（覆盖重订阅）。
@@ -779,8 +793,13 @@ public final class CodingAgent implements SubmitHandler {
                 .doOnError(error -> finishTools(toolTurn, "失败"))
                 .doOnCancel(() -> finishTools(toolTurn, "取消"))
                 // 终态错误一次（解包 L2 包装 + 拼重试前缀文案；l2 计数 = resubscriptions-1）。
-                .doOnError(err -> handleErrorWithRetryPrefix(unwrapL2(err), turnId,
-                        l1Retries.get(), resubscriptions.get() - 1))
+                .doOnError(err -> {
+                    Throwable cause = unwrapL2(err);
+                    if (!handleRejection(cause, attempt, sidSnapshot, turnId, text, pending, resubscriptions.get())) {
+                        handleErrorWithRetryPrefix(cause, turnId, l1Retries.get(), resubscriptions.get() - 1);
+                    }
+                })
+                .doFinally(signal -> { if (attempt.append != null) attempt.append.close(); })
                 .doOnComplete(() -> handleComplete(turnId))
                 // 仅在「被取消」时触发（正常 complete/error 不触发）：裁掉悬空 tool_calls 尾巴，保留干净前缀。
                 .doOnCancel(this::trimDanglingToolCalls);
@@ -802,6 +821,77 @@ public final class CodingAgent implements SubmitHandler {
 
     /** L2 回合级续跑上限（不含首次尝试）：4 次续跑 + 首次 = 共 5 次完整流。退避唯一真相源在 {@link RetryPolicy}。 */
     static final long L2_RESUMES = 4;
+
+    static final class Attempt {
+        final FileSessionRepository.UserAppend append;
+        volatile boolean started;
+        volatile boolean followUp;
+        volatile boolean output;
+        Attempt(FileSessionRepository.UserAppend append) { this.append = append; }
+    }
+
+    private record RejectedTurn(String sessionId, long version, String appendedId, List<SessionEvent> pending) { }
+    private static final String RESIDUE = "会话写入或版本校验失败，残留输入可能在后续或恢复时被合并，请改用新会话。";
+    private final java.util.concurrent.ConcurrentLinkedDeque<String> held = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private final java.util.concurrent.atomic.AtomicReference<String> rejectedDraft = new java.util.concurrent.atomic.AtomicReference<>();
+
+    public String takeRejectedDraft() { return rejectedDraft.getAndSet(null); }
+
+    private boolean restoreRejected(RejectedTurn turn) {
+        String sid = turn.sessionId();
+        if (!sid.equals(sessionId) || sessionRepository.getEventVersion(sid) != turn.version()) return false;
+        var events = sessionRepository.findEvents(sid, EventFilter.all());
+        if (events.isEmpty()) return false;
+        var tail = events.get(events.size() - 1);
+        if (!sid.equals(tail.getSessionId()) || !(tail.getMessage() instanceof UserMessage)
+                || !tail.getId().equals(turn.appendedId())) return false;
+        // 仅替换本次追加，折叠之后、追加之前成功的预压缩必须保留。
+        var restored = new java.util.ArrayList<>(events.subList(0, events.size() - 1));
+        restored.addAll(turn.pending());
+        return sessionRepository.replaceEvents(sid, restored, turn.version());
+    }
+
+    private static boolean inputOverflow(Throwable cause) {
+        return io.github.javaside.springai.codetui.agent.compaction.SummarizerOverflow.serverRejected(cause);
+    }
+
+    private boolean handleRejection(Throwable cause, Attempt attempt, String sid, long turnId, String text,
+                                    List<SessionEvent> pending, int subscription) {
+        boolean local = cause instanceof io.github.javaside.springai.codetui.agent.llm.RequestBudgetChatModel.Rejected;
+        boolean failed = attempt.append != null && (attempt.append.failed() || "无法唯一关联用户输入".equals(cause.getMessage()));
+        if (subscription == 1 && !pending.isEmpty() && attempt.append != null && attempt.append.receipt() == null) {
+            // 预压缩或记忆追加失败：解除临时视图即可，不能用旧快照覆盖磁盘或复制到 held。
+            attempt.append.close();
+            rejectInput(turnId, text, cause.getMessage() + "。" + RESIDUE);
+            return true;
+        }
+        if (!failed && !local && !(attempt.started && inputOverflow(cause))) return false;
+        if (subscription == 1 && !attempt.followUp && attempt.output) return false;
+        if (subscription > 1 || attempt.followUp) {
+            if (subscription > 1) purgeBlankUserEvents(sid);
+            rejectInput(turnId, null, "续轮已停止，请先整理上下文。" + cause.getMessage());
+            return true;
+        }
+        var receipt = attempt.append == null ? null : attempt.append.receipt();
+        boolean restored = false;
+        try {
+            restored = receipt != null && restoreRejected(new RejectedTurn(sid, receipt.version(), receipt.id(), pending));
+        } catch (RuntimeException writeFailure) {
+            // 严格写失败时不得再走普通错误路径的无版本净化。
+        }
+        rejectInput(turnId, text, restored ? (local ? cause.getMessage() : "服务端拒绝超长输入，请缩短输入或先整理上下文。") : RESIDUE);
+        return true;
+    }
+
+    private void rejectInput(long turnId, String text, String reason) {
+        if (activeTurnId.get() != turnId) return;
+        // 不放回自动出队通道；须由用户逐条取回确认。
+        held.addAll(takeBackInterjections());
+        rejectedDraft.set(text);
+        var error = new IllegalStateException(reason);
+        if (goalManager != null) goalManager.onTurnError(error);
+        listener.onError(turnId, error);
+    }
 
     /** 续跑恢复的形状：尾部 user → 重放 .user()；尾部 tool/其他 → 走 Interjecting 注入通道。 */
     private enum ResumeShape { FROM_TEXT, FROM_TOOLS }
@@ -1091,10 +1181,12 @@ public final class CodingAgent implements SubmitHandler {
      * service/仓库缺失（测试桩）时静默跳过。因 {@link SessionEvents#collapseConsecutiveSameRole} 已把尾部连续 user 折成一条，
      * 这里最多折一次即可清空边界。
      */
-    private String foldTrailingUserIntoOutbound(String sid, String outbound) {
+    private String foldTrailingUserIntoOutbound(String sid, String outbound, List<SessionEvent> pending,
+                                                FileSessionRepository.UserAppend append) {
         if (sessionService == null || sessionRepository == null) {
             return outbound;
         }
+        long version = sessionRepository.getEventVersion(sid);
         List<SessionEvent> events = sessionService.getEvents(sid);
         if (events.isEmpty()) {
             return outbound;
@@ -1104,7 +1196,12 @@ public final class CodingAgent implements SubmitHandler {
             return outbound;
         }
         String prevText = prevUser.getText();
-        sessionRepository.replaceEvents(sid, List.copyOf(events.subList(0, events.size() - 1)));
+        pending.add(last);
+        if (append != null) {
+            append.fold(last, version);
+        } else if (!sessionRepository.replaceEvents(sid, List.copyOf(events.subList(0, events.size() - 1)), version)) {
+            throw new IllegalStateException(RESIDUE);
+        }
         return (prevText == null || prevText.isBlank()) ? outbound : prevText + "\n\n" + outbound;
     }
 
@@ -1403,6 +1500,8 @@ public final class CodingAgent implements SubmitHandler {
         if (permissionEngine != null) {
             permissionEngine.clearSessionRules();   // 「允许，本会话不再问」的作用域是授权那一刻的会话
         }
+        rejectedDraft.set(null);
+        held.clear();
         if (interjections != null) {
             interjections.drainForRefill();   // 那些话是冲着旧会话说的
         }
@@ -1456,7 +1555,7 @@ public final class CodingAgent implements SubmitHandler {
 
     @Override
     public int pendingInterjections() {
-        return interjections == null ? 0 : interjections.pendingCount();
+        return held.size() + (interjections == null ? 0 : interjections.pendingCount());
     }
 
     /**
@@ -1479,7 +1578,8 @@ public final class CodingAgent implements SubmitHandler {
     /** Ctrl+Z 撤回最后一条<b>未送达</b>的插话（只退一步）；无队列的桩路径退化为 empty。 */
     @Override
     public java.util.Optional<String> takeBackLastInterjection() {
-        return interjections == null ? java.util.Optional.empty() : interjections.takeLastPending();
+        var latest = interjections == null ? java.util.Optional.<String>empty() : interjections.takeLastPending();
+        return latest.or(() -> java.util.Optional.ofNullable(held.pollLast()));
     }
 
     /**
@@ -1491,7 +1591,9 @@ public final class CodingAgent implements SubmitHandler {
      */
     @Override
     public List<String> pendingInterjectionTexts() {
-        return interjections == null ? List.of() : interjections.pendingSnapshot();
+        var snapshot = new java.util.ArrayList<>(held);
+        if (interjections != null) snapshot.addAll(interjections.pendingSnapshot());
+        return List.copyOf(snapshot);
     }
 
     // ── 权限门面（Shift+Tab 与 /permissions；引擎是唯一事实来源，这里只转发） ──
@@ -1661,7 +1763,14 @@ public final class CodingAgent implements SubmitHandler {
         try {
             listener.onCompactionStarted("manual");
             CompactionResult result = sessionService.compact(sessionId, req -> true, manualStrategy);
+            if (result.isUnchanged()) {
+                listener.onCompactionFailed(OfficialCompaction.unchangedMessage(result));
+                return;
+            }
             listener.onCompactionFinished(result.coveredEventCount(), result.tokensEstimatedSaved());
+        } catch (CancellationException e) {
+            listener.onCompactionFailed(e.getMessage() == null ? "压缩已取消" : e.getMessage());
+            throw e;
         } catch (RuntimeException e) {
             listener.onCompactionFailed(String.valueOf(e.getMessage()));
         } catch (Error e) {

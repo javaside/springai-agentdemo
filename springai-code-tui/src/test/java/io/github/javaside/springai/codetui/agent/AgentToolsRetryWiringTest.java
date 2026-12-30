@@ -44,10 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 守卫：主链 L1 重试的装配（spec §3.7 / §5 装配行）。
  *
- * <p><b>1 链序</b>：{@code AgentTools.build} 出的 client unwrap 依次为 Interjecting → Vision →
+ * <p><b>1 链序</b>：{@code AgentTools.build} 出的 client unwrap 依次为 Interjecting → Vision → Budget →
  * RetryStream → provider 原始链。生产 provider 链 = Usage(IdleTimeout(raw))（CodeTuiApplication.wrap
  * 在 provider 层完成，测试桩的 provider.chatModel() 即最底层 spy），故最终链
- * Interjecting(Vision(RetryStream(Usage(IdleTimeout(raw))))) 中的 Usage/IdleTimeout 恒在 RetryStream 之下
+ * Interjecting(Vision(Budget(RetryStream(Usage(IdleTimeout(raw)))))) 中的 Usage/IdleTimeout 恒在 RetryStream 之下
  * （RetryStream 包的是整个 provider.chatModel()）。
  *
  * <p><b>2 开关</b>：env 不能安全改（改进程环境变量会泄漏给同 JVM 其它用例），且开发者本机真设了
@@ -119,6 +119,13 @@ class AgentToolsRetryWiringTest {
                 AgentTools.testEngine(root), cfg);
     }
 
+    private static ChatModel underBudget(ChatModel vision) throws Exception {
+        assertInstanceOf(VisionMaterializingChatModel.class, vision);
+        ChatModel budget = delegate(vision, VisionMaterializingChatModel.class);
+        assertInstanceOf(io.github.javaside.springai.codetui.agent.llm.RequestBudgetChatModel.class, budget);
+        return delegate(budget, budget.getClass());
+    }
+
     private static SpyProvider spyRegistry() {
         return new SpyProvider();
     }
@@ -130,7 +137,7 @@ class AgentToolsRetryWiringTest {
     // ── 1/2 链序 + 开关 ─────────────────────────────────────────────────────
 
     /**
-     * ★ 核心链序（ALL，即生产默认）：Interjecting → Vision → RetryingStream → provider 原始 spy。
+     * ★ 核心链序（ALL，即生产默认）：Interjecting → Vision → Budget → RetryingStream → provider 原始 spy。
      * 位置论证的反面：若 RetryStream 被放到 Vision 外（或打进共享 provider 链），这里的 unwrap 顺序即红；
      * 若 wrap 与 runtime.bridge() 不是同一实例（两桥 bug），L1 重试对 UI 永久不可见，reporter 断言即红。
      */
@@ -143,7 +150,7 @@ class AgentToolsRetryWiringTest {
         assertInstanceOf(InterjectingChatModel.class, interjecting, "最外层必须是插话装饰器（既有约束不变）");
         ChatModel vision = delegate(interjecting, InterjectingChatModel.class);
         assertInstanceOf(VisionMaterializingChatModel.class, vision, "第二层必须是视觉兑现装饰器");
-        ChatModel retry = delegate(vision, VisionMaterializingChatModel.class);
+        ChatModel retry = underBudget(vision);
         assertInstanceOf(RetryingStreamChatModel.class, retry,
                 "L1 开启时 RetryStream 必须插在 Vision 与 provider.chatModel() 之间（spec §3.7）");
         ChatModel raw = delegate(retry, RetryingStreamChatModel.class);
@@ -153,7 +160,7 @@ class AgentToolsRetryWiringTest {
                 "wrap 用的 reporter 与 AgentRuntime.bridge() 不是同一实例——wireL1 会 bind 到一个无人监听的桥");
     }
 
-    /** 开关 off：三元直通不包装（无 passthrough API），Vision 底下直接是原始链。 */
+    /** 开关 off：三元直通不包装（无 passthrough API），Budget 底下直接是原始链。 */
     @Test
     void switch_off_mainChainHasNoRetryStream(@TempDir Path root) throws Exception {
         SpyProvider provider = spyRegistry();
@@ -161,10 +168,10 @@ class AgentToolsRetryWiringTest {
                 build(new ProviderRegistry(List.of(provider)), root, cfg(StreamRetryMode.OFF));
 
         ChatModel vision = delegate(chatClientModel(rt.client()), InterjectingChatModel.class);
-        ChatModel underVision = delegate(vision, VisionMaterializingChatModel.class);
+        ChatModel underVision = underBudget(vision);
         assertFalse(underVision instanceof RetryingStreamChatModel,
                 "CODETUI_STREAM_RETRY=off 时主链不得含 RetryingStreamChatModel");
-        assertSame(provider.spy, underVision, "off 直通：Vision 底下必须恰好是 provider.chatModel() 原样");
+        assertSame(provider.spy, underVision, "off 直通：Budget 底下必须恰好是 provider.chatModel() 原样");
     }
 
     /** 开关 l2：L1 不包装（L2-only 模式只该由 CodingAgent 层续跑，主链不得出现 RetryStream）。 */
@@ -175,10 +182,10 @@ class AgentToolsRetryWiringTest {
                 build(new ProviderRegistry(List.of(provider)), root, cfg(StreamRetryMode.L2_ONLY));
 
         ChatModel vision = delegate(chatClientModel(rt.client()), InterjectingChatModel.class);
-        ChatModel underVision = delegate(vision, VisionMaterializingChatModel.class);
+        ChatModel underVision = underBudget(vision);
         assertFalse(underVision instanceof RetryingStreamChatModel,
                 "CODETUI_STREAM_RETRY=l2 时 L1 不包装——主链不得含 RetryingStreamChatModel");
-        assertSame(provider.spy, underVision, "l2 直通：Vision 底下必须恰好是 provider.chatModel() 原样");
+        assertSame(provider.spy, underVision, "l2 直通：Budget 底下必须恰好是 provider.chatModel() 原样");
     }
 
     /** 开关 l1（仅装配面）：有 RetryStream。CodingAgent 侧 L2 关闭由 Task 6 的 L2_ONLY 测试覆盖，这里不重复。 */
@@ -189,7 +196,7 @@ class AgentToolsRetryWiringTest {
                 build(new ProviderRegistry(List.of(provider)), root, cfg(StreamRetryMode.L1_ONLY));
 
         ChatModel vision = delegate(chatClientModel(rt.client()), InterjectingChatModel.class);
-        ChatModel underVision = delegate(vision, VisionMaterializingChatModel.class);
+        ChatModel underVision = underBudget(vision);
         assertInstanceOf(RetryingStreamChatModel.class, underVision,
                 "CODETUI_STREAM_RETRY=l1 时主链必须含 RetryingStreamChatModel");
     }
@@ -221,7 +228,7 @@ class AgentToolsRetryWiringTest {
 
         // 共享链未被污染（与 mainChain 用例同一断言，锚定到 SubagentRunner 用的 provider.chatModel() 原样）。
         ChatModel vision = delegate(chatClientModel(rt.client()), InterjectingChatModel.class);
-        ChatModel mainBottom = delegate(vision, VisionMaterializingChatModel.class);
+        ChatModel mainBottom = underBudget(vision);
         while (mainBottom instanceof RetryingStreamChatModel) {
             mainBottom = delegate(mainBottom, RetryingStreamChatModel.class);
         }

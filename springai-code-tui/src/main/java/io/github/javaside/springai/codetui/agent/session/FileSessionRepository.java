@@ -53,6 +53,16 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
 
     private final Path baseDir;
     private final Map<String, SessionData> store = new ConcurrentHashMap<>();
+    // 加载会净化事件，不能把内存对象重新序列化后当作原件来比对。
+    private final Map<String, byte[]> diskHashes = new ConcurrentHashMap<>();
+
+    private static byte[] diskHash(String json) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256").digest(json.getBytes(StandardCharsets.UTF_8));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
 
     /** <b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。 */
     public FileSessionRepository(Path baseDir) {
@@ -117,11 +127,59 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
 
     @Override
     public void delete(String sessionId) {
-        store.remove(sessionId);
-        deleteFile(sessionId);
+        store.compute(sessionId, (id, existing) -> {
+            deleteFile(id);
+            diskHashes.remove(id);
+            return null;
+        });
     }
 
     // ── SessionRepository：事件日志 ─────────────────────────────────────
+
+    // 令牌随 USER 元数据穿过 advisor 调度边界；只在本次订阅期间接受一次同会话追加。
+    public static final String TURN_TOKEN = "codetui.userTurn";
+    private final Map<String, UserAppend> tracking = new ConcurrentHashMap<>();
+
+    public final class UserAppend implements AutoCloseable {
+        private final String sessionId;
+        private final String token = java.util.UUID.randomUUID().toString();
+        private volatile Receipt receipt;
+        private volatile boolean failed;
+
+        private UserAppend(String sessionId) { this.sessionId = sessionId; }
+        public String token() { return token; }
+        public Receipt receipt() { return failed ? null : receipt; }
+        public boolean failed() { return failed; }
+        private SessionEvent folded;
+        private long expectedVersion;
+
+        // 只在活动视图隐藏待发 USER。磁盘和原始日志始终保留原件，直到合并 USER 同一次原子提交。
+        public void fold(SessionEvent tail, long version) {
+            store.compute(sessionId, (id, data) -> {
+                if (data == null || data.version() != version || data.fold() != null || data.events().isEmpty()
+                        || data.events().get(data.events().size() - 1) != tail || !id.equals(tail.getSessionId())) {
+                    throw new IllegalStateException("待发输入已变化");
+                }
+                folded = tail;
+                expectedVersion = version;
+                return new SessionData(data.session(), data.events(), version, this);
+            });
+        }
+
+        @Override public void close() {
+            tracking.remove(token, this);
+            if (folded != null) store.computeIfPresent(sessionId, (id, data) -> data.fold() == this
+                    ? new SessionData(data.session(), data.events(), data.version()) : data);
+        }
+    }
+
+    public record Receipt(String id, long version) { }
+
+    public UserAppend trackUser(String sid) {
+        var append = new UserAppend(sid);
+        tracking.put(append.token, append);
+        return append;
+    }
 
     @Override
     public void appendEvent(SessionEvent event) {
@@ -134,7 +192,31 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             List<SessionEvent> newEvents = new ArrayList<>(base.events());
             newEvents.add(event);
             SessionData data = base.withEvents(newEvents);
-            persist(data);
+            if (event.hasMessage() && event.getMessage() instanceof UserMessage user
+                    && user.getMetadata().get(TURN_TOKEN) instanceof String token) {
+                UserAppend append = tracking.get(token);
+                if (append == null || !id.equals(append.sessionId) || append.receipt != null || append.failed) {
+                    if (append != null) append.failed = true;
+                    throw new IllegalStateException("无法唯一关联用户输入");
+                }
+                try {
+                    if (append.folded != null) {
+                        int tail = base.events().size() - 1;
+                        if (base.fold() != append || base.version() != append.expectedVersion || tail < 0
+                                || base.events().get(tail) != append.folded) {
+                            throw new IllegalStateException("待发输入已变化");
+                        }
+                        newEvents.remove(tail);
+                    }
+                    persist(data, true);
+                    append.receipt = new Receipt(event.getId(), data.version());
+                } catch (RuntimeException failure) {
+                    append.failed = true;
+                    throw failure;
+                }
+            } else {
+                persist(data);
+            }
             return data;
         });
     }
@@ -153,9 +235,20 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             }
             success[0] = true;
             List<SessionEvent> newEvents = new ArrayList<>(base.events());
+            var fold = base.fold();
+            if (fold != null && !events.isEmpty() && EventType.COMPACTION.equals(events.get(0).getType())) {
+                // 官方边界按不含待发尾项的前缀计算；将原件排在整组摘要后，不能改变覆盖范围。
+                newEvents.remove(newEvents.size() - 1);
+                newEvents.addAll(events);
+                newEvents.add(fold.folded);
+                var data = new SessionData(base.session(), newEvents, expectedVersion + 1, fold);
+                persist(data, true);
+                fold.expectedVersion = data.version();
+                return data;
+            }
             newEvents.addAll(events);
             SessionData data = base.withEvents(newEvents);
-            persist(data);
+            persist(data, true);
             return data;
         });
         return success[0];
@@ -187,7 +280,7 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             }
             success[0] = true;
             SessionData data = base.withEvents(List.copyOf(events));
-            persist(data);
+            persist(data, true);
             return data;
         });
         return success[0];
@@ -205,13 +298,20 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
         if (data == null) {
             return List.of();
         }
-        // 窗口/活跃视图/合成事件过滤全部内置在 EventFilter.apply（官方 2.1.0 引入 Window 与
-        // activeView，本项目原先手写的 lastN/page 分页已由其取代）。
-        return filter.apply(data.events());
+        if (!filter.activeView()) {
+            return filter.apply(data.events());
+        }
+        // 先在同一版本的完整活动视图配对；类型过滤或窗口截断本身就可能制造孤儿。
+        var history = data.fold() == null ? data.events() : data.events().subList(0, data.events().size() - 1);
+        var active = ActiveToolRepair.repair(history, EventFilter.active().apply(history));
+        return filter.toBuilder().activeView(false).build().apply(active);
     }
 
     /** 元数据 + 事件日志 + 单调 version 捆绑（同 InMemory 的私有模型）。 */
-    private record SessionData(Session session, List<SessionEvent> events, long version) {
+    private record SessionData(Session session, List<SessionEvent> events, long version, UserAppend fold) {
+        SessionData(Session session, List<SessionEvent> events, long version) {
+            this(session, events, version, null);
+        }
         SessionData withEvents(List<SessionEvent> newEvents) {
             return new SessionData(this.session, newEvents, this.version + 1);
         }
@@ -319,6 +419,8 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             // 加载即净化成 API 合法序列：裁掉尾部悬空 tool_calls，并丢掉孤儿 tool 结果（否则恢复会话首个请求 400）。
             // 内存态即可，下次变更自然回写。
             events = SessionEvents.sanitize(events);
+            if (!sessionId.equals(session.id())) throw new IllegalStateException("会话标识不匹配");
+            diskHashes.put(sessionId, diskHash(json));
             return new SessionData(session, List.copyOf(events), dto.version());
         } catch (RuntimeException | IOException e) {
             log.warn("跳过损坏的会话文件 {}：{}", file, e.toString());
@@ -330,19 +432,34 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
 
     /** 把一个会话原子写盘（临时文件 + rename）。IO 失败尽力而为：记日志并吞掉，不中断回合、不写 stdout。 */
     private void persist(SessionData data) {
+        persist(data, false);
+    }
+
+    // CAS 写入的返回值代表已提交；在 compute 内抛错才能阻止新版本发布。
+    private void persist(SessionData data, boolean strict) {
         try {
             Files.createDirectories(baseDir);
             String json = MAPPER.writeValueAsString(toDto(data));
             Path file = fileFor(data.session().id());
-            Path tmp = baseDir.resolve(file.getFileName().toString() + ".tmp");
-            Files.writeString(tmp, json, StandardCharsets.UTF_8);
+            // 同目录独占创建，崩溃残留不阻塞后续提交，也不清理其他写入者的文件。
+            Path tmp = Files.createTempFile(baseDir, "session-", ".tmp");
             try {
+                Files.writeString(tmp, json, StandardCharsets.UTF_8, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                var expected = diskHashes.get(data.session().id());
+                if (expected == null ? !Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        : !Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        || !java.util.Arrays.equals(expected, diskHash(Files.readString(file)))) {
+                    throw new IOException("无法确认磁盘原件未变，拒绝覆盖");
+                }
                 Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException atomicUnsupported) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                diskHashes.put(data.session().id(), diskHash(json));
+            } catch (IOException | RuntimeException failure) {
+                Files.deleteIfExists(tmp);
+                throw failure;
             }
         } catch (RuntimeException | IOException e) {
             log.warn("持久化会话 {} 失败：{}", data.session().id(), e.toString());
+            if (strict) throw new IllegalStateException("持久化会话失败，请检查会话目录", e);
         }
     }
 

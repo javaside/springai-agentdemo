@@ -111,13 +111,44 @@ class CodingAgentTurnResumeTest {
     }
 
     // ── 工具：快工具（立即返回），供形状②的工具循环 ───────────────────────────────
-    static ToolCallback quickTool() {
+    static ToolCallback quickTool() { return quickTool(new AtomicInteger()); }
+
+    @Test void resumeNeverRollsBack() throws Exception {
+        compressBackoff();
+        for (boolean tools : List.of(false, true)) {
+            var withdrawals = new AtomicInteger();
+            var calls = new AtomicInteger();
+            var repo = new RewritableInMemorySessionRepository() {
+                @Override public boolean replaceEvents(String sid, List<SessionEvent> events, long version) {
+                    withdrawals.incrementAndGet();
+                    return super.replaceEvents(sid, events, version);
+                }
+            };
+            var service = sessions(repo);
+            var prompts = new CopyOnWriteArrayList<Prompt>();
+            var model = stubModel(prompts, tools ? script(() -> Flux.just(toolCallChunk(1)),
+                    () -> textThenSii("半句", "断流"), RejectedInputTest::overflow)
+                    : script(() -> textThenSii("半句", "断流"), RejectedInputTest::overflow));
+            var queue = new Interjections();
+            var listener = new RecordingListener();
+            agent(service, repo, client(model, service, queue, quickTool(calls)), listener, "s", new AtomicLong(),
+                    queue, null, CFG_ALL, null).submit("问题");
+            awaitTurnEnd(listener);
+            assertEquals(tools ? 3 : 2, prompts.size());
+            assertEquals(tools ? 1 : 0, calls.get());
+            assertEquals(0, withdrawals.get());
+            assertEquals(tools ? "问题" : "问题\n\n" + NOTICE, sessionTexts(service, "s").get(0));
+            assertTrue(listener.errors.get(0)[1].toString().contains("整理上下文"));
+        }
+    }
+
+    static ToolCallback quickTool(AtomicInteger calls) {
         return new ToolCallback() {
             @Override public ToolDefinition getToolDefinition() {
                 return DefaultToolDefinition.builder().name(TOOL).description("快工具")
                         .inputSchema("{\"type\":\"object\",\"properties\":{}}").build();
             }
-            @Override public String call(String toolInput) { return "工具结果"; }
+            @Override public String call(String toolInput) { calls.incrementAndGet(); return "工具结果"; }
             @Override public String call(String toolInput, org.springframework.ai.chat.model.ToolContext ctx) {
                 return call(toolInput);
             }
@@ -171,7 +202,7 @@ class CodingAgentTurnResumeTest {
     /** 带真实 SessionMemoryAdvisor + Interjecting 装饰层的 ChatClient（interjections 与 CodingAgent 共用同一实例）。 */
     static ChatClient client(ChatModel raw, SessionService sessions, Interjections interjections, Object... tools) {
         ChatClient.Builder b = ChatClient.builder(InterjectingChatModel.wrap(raw, interjections))
-                .defaultAdvisors(SessionMemoryAdvisor.builder(sessions).build());   // 官方 2.1.0 Builder 无 defaultUserId
+                .defaultAdvisors(SessionMemoryAdvisor.builder(sessions).build(), new AgentTools.UserWriteGuard());   // 官方 2.1.0 Builder 无 defaultUserId
         if (tools.length > 0) {
             b = b.defaultTools(tools);
         }

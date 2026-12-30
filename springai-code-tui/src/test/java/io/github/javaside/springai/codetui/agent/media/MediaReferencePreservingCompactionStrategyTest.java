@@ -10,6 +10,7 @@ import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.compaction.CompactionRequest;
 import org.springframework.ai.session.compaction.CompactionResult;
 import org.springframework.ai.session.compaction.CompactionStrategy;
+import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -85,7 +86,20 @@ class MediaReferencePreservingCompactionStrategyTest {
         return CompactionRequest.of(session, List.of(allEvents));
     }
 
-    // ---------- 用例 ----------
+    @Test
+    void manifestOnlyEnhancesSummaryWithoutChangingWindowOrTruncatingPath() {
+        String path = ".codetui/artifacts/" + "a".repeat(64) + ".png";
+        SessionEvent archived = user(ref("aaaaaaaa", "cart.png", path, "image/png", 10, 10));
+        SessionEvent pin = user("pin"), kept = user("kept");
+        var base = new CompactionResult(List.of(archived), List.of(pin), List.of(kept),
+                List.of(new AssistantMessage("summary")), 42, "official");
+        var out = new MediaReferencePreservingCompactionStrategy(r -> base).compact(request(archived, pin, kept));
+        assertEquals(base.coveredEvents(), out.coveredEvents());
+        assertEquals(base.pinnedEvents(), out.pinnedEvents());
+        assertEquals(base.preservedEvents(), out.preservedEvents());
+        assertEquals(base.strategy(), out.strategy());
+        assertTrue(manifestText(out).contains(path));
+    }
 
     @Test
     void summarisedReference_appearsInManifest_withNameAndPath() {
@@ -193,6 +207,39 @@ class MediaReferencePreservingCompactionStrategyTest {
         assertTrue(text.contains("shot07.png"), "第 8 条起应保留（共 20 条），实际：" + text);
         assertTrue(text.contains("shot" + (total - 1) + ".png"), "最近的必须保留，实际：" + text);
         assertTrue(text.contains("另有 7 个更早的附件已不可寻址"), "应如实说明丢了多少，实际：" + text);
+    }
+
+    @Test
+    void oversizedToolPathIsReportedWithoutCrowdingOutCompletePaths() {
+        String valid = "dir with spaces/" + "a".repeat(64) + ".png";
+        SessionEvent good = user(ref("aaaaaaaa", "good.png", valid, "image/png", 1, 1));
+        SessionEvent huge = toolResult(FileReference.OPEN + "\npath: oversized/" + "x/".repeat(20_000)
+                + "end.png\n" + FileReference.CLOSE);
+        var strategy = new MediaReferencePreservingCompactionStrategy(
+                delegateReturning(List.of(user("摘要")), List.of(good, huge)));
+        String text = manifestText(strategy.compact(request(good, huge)));
+        int tokens = new JTokkitTokenCountEstimator().estimate(text);
+        assertTrue(tokens <= 16_000, "含省略提示的清单 token 数：" + tokens);
+        assertTrue(text.contains(valid));
+        assertFalse(text.contains("oversized/"));
+        assertTrue(text.contains("另有 1 个"));
+    }
+
+    @Test
+    void aggregateBudgetKeepsNewestWholeRowsIncludingHeaderAndNotice() {
+        List<SessionEvent> events = new ArrayList<>();
+        String suffix = "x/".repeat(1_600) + "end.png";
+        for (int i = 0; i < 10; i++) {
+            events.add(user(ref("aaaaaaaa", "img.png", "dir" + i + "/" + suffix, "image/png", 1, 1)));
+        }
+        var strategy = new MediaReferencePreservingCompactionStrategy(
+                delegateReturning(List.of(user("摘要")), events));
+        String text = manifestText(strategy.compact(request(events.toArray(SessionEvent[]::new))));
+        int tokens = new JTokkitTokenCountEstimator().estimate(text);
+        assertTrue(tokens <= 16_000, "清单总 token 数：" + tokens);
+        assertFalse(text.contains("dir0/"));
+        for (int i = 1; i < 10; i++) assertTrue(text.contains("dir" + i + "/" + suffix));
+        assertTrue(text.contains("另有 1 个"));
     }
 
     @Test

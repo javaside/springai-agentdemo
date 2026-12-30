@@ -1,6 +1,15 @@
 package io.github.javaside.springai.codetui.agent.compaction;
 
+import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.session.EventFilter;
+import org.springframework.ai.content.MediaContent;
+import org.springframework.ai.tokenizer.TokenCountEstimator;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -25,6 +34,76 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PreflightCompactionAdvisorTest {
+
+    static final TokenCountEstimator LENGTH = new TokenCountEstimator() {
+        @Override public int estimate(String text) { return text.length(); }
+        @Override public int estimate(MediaContent c) { return estimate(c.getText()); }
+        @Override public int estimate(Iterable<MediaContent> contents) {
+            int total = 0;
+            for (MediaContent c : contents) total += estimate(c);
+            return total;
+        }
+    };
+
+    private static SessionService open(Path dir) {
+        return DefaultSessionService.builder().sessionRepository(new FileSessionRepository(dir)).build();
+    }
+
+    private static SessionEvent event(Message message) {
+        return SessionEvent.builder().sessionId("s").message(message).build();
+    }
+
+    private static List<String> order(List<Message> messages) {
+        List<String> ids = new ArrayList<>();
+        for (Message m : messages) {
+            if (m instanceof AssistantMessage a) a.getToolCalls().forEach(c -> ids.add("call:" + c.id()));
+            if (m instanceof ToolResponseMessage t) t.getResponses().forEach(r -> ids.add("result:" + r.id()));
+        }
+        return ids;
+    }
+
+    @Test
+    void keepsPendingBashAcrossPreflight(@TempDir Path dir) {
+        verifyPending(dir, List.of("x"), List.of("call:x", "result:x"));
+    }
+
+    @Test
+    void keepsParallelCallsAcrossPreflight(@TempDir Path dir) {
+        verifyPending(dir, List.of("x", "y"), List.of("call:x", "call:y", "result:x", "result:y"));
+    }
+
+    private void verifyPending(Path dir, List<String> ids, List<String> expected) {
+        SessionService sessions = open(dir);
+        sessions.create(CreateSessionRequest.builder().id("s").build());
+        sessions.appendEvent(event(new UserMessage("old")));
+        sessions.appendEvent(event(new AssistantMessage("done")));
+        sessions.appendEvent(event(new UserMessage("large".repeat(5000))));
+        SessionEvent call = event(AssistantMessage.builder().content("").toolCalls(ids.stream()
+                .map(id -> new AssistantMessage.ToolCall(id, "function", "Bash", "{}" )).toList()).build());
+        sessions.appendEvent(call);
+        ChatModel summary = p -> new ChatResponse(List.of(new Generation(new AssistantMessage("summary"))));
+        CompactionResult result = sessions.compact("s", OfficialCompaction.trigger(400, LENGTH),
+                OfficialCompaction.auto(8000, summary, LENGTH));
+        sessions.appendEvent(event(ToolResponseMessage.builder().responses(ids.stream()
+                .map(id -> new ToolResponseMessage.ToolResponse(id, "Bash", "ok")).toList()).build()));
+        SessionService reloaded = open(dir);
+        List<SessionEvent> active = reloaded.getEvents("s", EventFilter.active());
+        List<String> toolOrder = order(active.stream().map(SessionEvent::getMessage).toList());
+        AtomicReference<List<String>> received = new AtomicReference<>();
+        ChatModel model = prompt -> {
+            received.set(order(prompt.getInstructions()));
+            return new ChatResponse(List.of(new Generation(new AssistantMessage("ok"))));
+        };
+        ChatClient.builder(model).defaultAdvisors(SessionMemoryAdvisor.builder(reloaded).build()).build()
+                .prompt().user("next").advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "s"))
+                .call().content();
+        org.junit.jupiter.api.Assertions.assertAll(
+                () -> assertTrue(result.preservedEvents().contains(call)),
+                () -> assertTrue(result.coveredEventCount() > 0),
+                () -> assertTrue(active.stream().anyMatch(e -> e.getId().equals(call.getId()))),
+                () -> assertEquals(expected, toolOrder),
+                () -> assertEquals(expected, received.get()));
+    }
 
     @Test
     void compactsPersistedHistoryBeforeModelReceivesNextRequest() {
@@ -53,12 +132,14 @@ class PreflightCompactionAdvisorTest {
             return new CompactionResult(archived, List.of(), kept,
                     List.of(new AssistantMessage("summary")), 500, "test");
         };
+        var threshold = new java.util.concurrent.atomic.AtomicLong(10_000);
         ChatClient client = ChatClient.builder(model)
                 .defaultAdvisors(
-                        new PreflightCompactionAdvisor(sessions, 400, deterministic),
+                        new PreflightCompactionAdvisor(sessions, threshold::get, LENGTH, deterministic),
                         SessionMemoryAdvisor.builder(sessions).build())   // 官方 2.1.0 Builder 无 defaultUserId
                 .build();
 
+        threshold.set(400); // 装配后切换到小窗口，不能沿用构造时的阈值。
         client.prompt().user("new").advisors(a -> a.param(
                 SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "s"))
                 .stream().content().collectList().block();

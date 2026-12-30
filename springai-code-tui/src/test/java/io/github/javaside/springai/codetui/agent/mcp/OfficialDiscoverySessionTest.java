@@ -1,7 +1,10 @@
 package io.github.javaside.springai.codetui.agent.mcp;
 
-import io.github.javaside.springai.codetui.agent.compaction.BoundedSummarizationCompactionStrategy;
-import io.github.javaside.springai.codetui.agent.compaction.CalibrationState;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
 import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
 import io.github.javaside.springai.codetui.agent.session.SessionIds;
 import org.junit.jupiter.api.io.TempDir;
@@ -101,8 +104,8 @@ class OfficialDiscoverySessionTest {
         var client = filler.client(true, new DiscoveryCandidate.Names(), service);
         for (int i = 0; i < 3; i++) filler.send(client, stream, id, filler.target);
         String marker = "旧工具：" + TARGET;
-        var strategy = new BoundedSummarizationCompactionStrategy(() -> 512L, String::length, text -> marker,
-                () -> new BoundedSummarizationCompactionStrategy.ModelSnapshot("test", 8192, 512), new CalibrationState(), 2);
+        var strategy = OfficialCompaction.auto(2, prompt -> new ChatResponse(List.of(
+                new Generation(new AssistantMessage(marker)))), new JTokkitTokenCountEstimator());
         var result = service.compact(id, req -> true, strategy);
         assertFalse(result.coveredEvents().isEmpty());
         var resumed = reopen();

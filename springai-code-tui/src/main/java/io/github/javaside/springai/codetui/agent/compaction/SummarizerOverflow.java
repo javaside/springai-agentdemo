@@ -1,74 +1,103 @@
 package io.github.javaside.springai.codetui.agent.compaction;
 
+import com.openai.errors.OpenAIServiceException;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.Locale;
-import java.util.regex.Matcher;
+import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
-/**
- * 摘要请求失败的「超限」判定与真实窗口数字解析。
- *
- * <p>分类遍历异常 cause chain(Spring AI 通常把服务端 4xx 包在通用 RuntimeException 里),任一层消息
- * 命中超限特征串才算超限;其余(网络/限流/鉴权)一律不算——<b>绝不拿网络错误调预算</b>。
- *
- * <p>数字解析<b>锚定窗口值</b>而非「找第一个数字」:Anthropic 的 {@code 195300 tokens > 200000 maximum}
- * 里 195300 是请求量,取错就把预算钉在还是会失败的水平上。
- */
-final class SummarizerOverflow {
-
-    /** cause chain 遍历深度上限(防环)。 */
-    private static final int MAX_CAUSE_DEPTH = 8;
-
-    private static final String[] OVERFLOW_MARKERS = {
-            "context_length_exceeded", "prompt is too long", "maximum context length",
-            "input too long", "context window", "最大上下文", "上下文长度", "输入过长",
-    };
-
-    /** 锚定窗口数字的模式,按序尝试;第 1 捕获组即窗口值(允许千分位逗号)。 */
-    private static final Pattern[] WINDOW_PATTERNS = {
-            // OpenAI / DeepSeek: "maximum context length is 163857 tokens"
-            Pattern.compile("maximum context length is\\s*([0-9][0-9,]*)", Pattern.CASE_INSENSITIVE),
-            // Anthropic: "195300 tokens > 200000 maximum"
-            Pattern.compile(">\\s*([0-9][0-9,]*)\\s*maximum", Pattern.CASE_INSENSITIVE),
-            // 中文变体: "最大上下文长度为 131072" / "最长 131072"
-            Pattern.compile("(?:最大上下文(?:长度)?为?|最长)\\s*([0-9][0-9,]*)"),
-    };
+/** 主请求撤回只信服务端；同步摘要还兼容 Spring AI 转译后的明确错误。 */
+public final class SummarizerOverflow {
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private SummarizerOverflow() { }
 
+    public static boolean serverRejected(Throwable failure) {
+        return classify(failure, false);
+    }
+
     static boolean isOverflow(Throwable failure) {
-        return firstMessageMatching(failure) != null;
+        return classify(failure, true);
     }
 
-    /** 从 cause chain 里解析锚定的窗口 token 数;解析不到返回 null(调用方走减半探测)。 */
-    static Long parseWindowTokens(Throwable failure) {
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
-            String message = current.getMessage();
-            if (message == null) continue;
-            for (Pattern pattern : WINDOW_PATTERNS) {
-                Matcher matcher = pattern.matcher(message);
-                if (matcher.find()) {
-                    try {
-                        return Long.parseLong(matcher.group(1).replace(",", ""));
-                    } catch (NumberFormatException ignored) {
-                        // 长到溢出的数字视为没解析到,继续找
-                    }
-                }
+    private static boolean classify(Throwable failure, boolean summary) {
+        boolean translated = false;
+        for (int depth = 0; failure != null && depth < 8; depth++, failure = failure.getCause()) {
+            if (failure instanceof CancellationException || failure instanceof java.io.IOException
+                    || failure instanceof InterruptedException) return false;
+            if (failure instanceof WebClientResponseException web) {
+                return eligible(web.getStatusCode().value()) && response(web.getResponseBodyAsString());
             }
+            if (failure instanceof RestClientResponseException rest) {
+                return eligible(rest.getStatusCode().value()) && response(rest.getResponseBodyAsString());
+            }
+            if (failure instanceof OpenAIServiceException sdk) {
+                return eligible(sdk.statusCode()) && (code(sdk.code().orElse("")) || explicit(sdk.getMessage()));
+            }
+            if (!summary || failure.getMessage() == null) continue;
+            String text = failure.getMessage().strip();
+            if (text.matches("(?is)^(?:http(?: status)?[ :]+)?(?:5\\d\\d|429|401|403)\\b.*")) return false;
+            translated |= response(text.replaceFirst("^(?:400|413|422)\\s*-\\s*", ""));
         }
-        return null;
+        return translated;
     }
 
-    private static String firstMessageMatching(Throwable failure) {
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
-            String message = current.getMessage();
-            if (message == null) continue;
-            String lower = message.toLowerCase(Locale.ROOT);
-            for (String marker : OVERFLOW_MARKERS) {
-                if (lower.contains(marker)) return message;
+    private static boolean eligible(int status) {
+        return status == 400 || status == 413 || status == 422;
+    }
+
+    private static boolean code(String value) {
+        return switch (value.toLowerCase(Locale.ROOT)) {
+            case "context_length_exceeded", "context_window_exceeded", "prompt_too_long", "input_too_long" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean response(String body) {
+        if (body == null || !body.stripLeading().startsWith("{")) return explicit(body);
+        try {
+            var root = JSON.readTree(body);
+            var error = root.has("error") ? root.path("error") : root;
+            return code(error.path("code").asString("")) || code(error.path("type").asString(""))
+                    || explicit(error.path("message").asString(""));
+        } catch (RuntimeException malformed) {
+            return false;
+        }
+    }
+
+    private static final String TOO_LONG = "(?:(?:prompt|input)(?: is)? too long|输入过长)";
+    private static final String EXCEEDED = "(?:context (?:length|window) exceeded|上下文长度 ?(?:超限|超过限制))";
+    private static final String ACTUAL = "(?<actual>[1-9]\\d{0,8})";
+    private static final String LIMIT = "(?<limit>[1-9]\\d{0,8})";
+    // 仅在数值比较后接受缩短请求的建议，不用任意尾串吞掉参数错误或输入回显。
+    private static final String END = "[.!。]?(?: please (?:reduce (?:the )?token count"
+            + "|(?:reduce|shorten) (?:the length of )?(?:(?:the|your) )?"
+            + "(?:messages|prompt|input|request)(?: or (?:completion|tools|functions))?)[.!]?)?";
+    private static final Pattern[] COMPARISONS = {
+            Pattern.compile("(?:" + TOO_LONG + "|" + EXCEEDED + ")[:：] *" + ACTUAL
+                    + "(?: tokens)? *> *" + LIMIT + "(?: tokens)?(?: maximum)?" + END),
+            Pattern.compile("(?:this model's )?maximum context length is " + LIMIT + " tokens[.]? "
+                    + "(?:however, )?(?:you requested|your messages resulted in) " + ACTUAL + " tokens"
+                    + "(?: \\(\\d+ in (?:the )?messages, \\d+ in (?:the )?completion\\))?" + END),
+            Pattern.compile("(?:the )?input token count \\(" + ACTUAL
+                    + "\\) exceeds the maximum number of tokens allowed \\(" + LIMIT + "\\)" + END),
+            Pattern.compile("(?:the )?(?:input|prompt) length (?:of )?" + ACTUAL + "(?: tokens)? exceeds "
+                    + "(?:the )?maximum context length (?:of )?" + LIMIT + "(?: tokens)?" + END)
+    };
+
+    private static boolean explicit(String message) {
+        if (message == null) return false;
+        String text = message.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        for (Pattern pattern : COMPARISONS) {
+            var match = pattern.matcher(text);
+            if (match.matches()) {
+                return Integer.parseInt(match.group("actual")) > Integer.parseInt(match.group("limit"));
             }
         }
-        return null;
+        return code(text) || text.matches("(?:" + TOO_LONG + "(?: for model|[:：])?|" + EXCEEDED + ")[.!。]?")
+                || text.matches("(?:" + TOO_LONG + "|" + EXCEEDED + ")[:：] *" + ACTUAL + "(?: tokens)?[.!。]?");
     }
 }

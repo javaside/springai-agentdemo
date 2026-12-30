@@ -4,7 +4,36 @@ import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionS
 import io.github.javaside.springai.codetui.agent.media.FileReference;
 import io.github.javaside.springai.codetui.agent.media.MediaReferencePreservingCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.media.VisionMaterializer;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
+import io.github.javaside.springai.codetui.agent.llm.LlmProvider;
+import io.github.javaside.springai.codetui.agent.llm.ProviderRegistry;
+import io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionAdvisor;
+import io.github.javaside.springai.codetui.agent.llm.RequestBudgetChatModel;
+import io.github.javaside.springai.codetui.agent.session.FileSessionRepository;
+import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest.ExpectedLog;
+import io.github.javaside.springai.codetui.agent.session.StrictSessionWriteTest;
+import java.nio.file.Path;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.session.advisor.SessionMemoryAdvisor;
+import reactor.core.publisher.Flux;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.session.CreateSessionRequest;
+import org.springframework.ai.session.DefaultSessionService;
+import org.springframework.ai.session.InMemorySessionRepository;
+import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
+import io.github.javaside.springai.codetui.agent.llm.ModelOption;
+import java.util.ArrayList;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.session.Session;
@@ -37,7 +66,137 @@ import io.github.javaside.springai.codetui.agent.seam.AskRequest;
  */
 class AgentToolsCompactionWiringTest {
 
+    @Test
+    void noLegacyStrategy() {
+        for (String name : List.of("BoundedSummarizationCompactionStrategy", "CalibrationState",
+                "CompleteTokenCountTrigger")) {
+            String fqn = OfficialCompaction.class.getPackageName() + "." + name;
+            assertThrows(ClassNotFoundException.class, () -> Class.forName(fqn), fqn);
+        }
+    }
+
     private static final String ARCHIVED_PATH = ".codetui/artifacts/b7e2f1a0cafebabe.png";
+
+    private record FakeProvider(String id, String defaultModel, ChatModel chatModel) implements LlmProvider {
+        @Override public boolean available() { return true; }
+        @Override public ChatOptions options(String model) { return ChatOptions.builder().model(model).build(); }
+        @Override public List<ModelOption> models() { return List.of(new ModelOption(defaultModel, defaultModel, "")); }
+    }
+
+    @Test
+    void preflightOnlyAllowsSafeUnchangedRequests(@TempDir Path root) throws Exception {
+        var sent = new AtomicInteger();
+        var summaries = new AtomicInteger();
+        var sessions = DefaultSessionService.builder().sessionRepository(new FileSessionRepository(root)).build();
+        sessions.create(CreateSessionRequest.builder().id("s").build());
+        sessions.appendEvent(SessionEvent.builder().sessionId("s").message(new UserMessage(" old".repeat(30))).build());
+        ChatModel raw = new ChatModel() {
+            @Override public ChatResponse call(Prompt p) {
+                sent.incrementAndGet();
+                return new ChatResponse(List.of(new Generation(new AssistantMessage("ok"))));
+            }
+            @Override public Flux<ChatResponse> stream(Prompt p) { return Flux.just(call(p)); }
+        };
+        var estimator = new JTokkitTokenCountEstimator();
+        ChatModel summary = p -> {
+            return switch (summaries.incrementAndGet()) {
+                case 1, 2 -> throw new IllegalArgumentException("摘要失败");
+                case 3 -> throw new CancellationException("取消");
+                default -> new ChatResponse(List.of(new Generation(new AssistantMessage("memo"))));
+            };
+        };
+        var strategy = AgentTools.autoCompaction(OfficialCompaction.auto(2, summary, estimator), new RecordingListener());
+        var model = RequestBudgetChatModel.wrap(raw, p -> estimator.estimate(p.getContents()), p -> 100);
+        var client = ChatClient.builder(model).defaultAdvisors(
+                new PreflightCompactionAdvisor(sessions, () -> 1, estimator, strategy),
+                SessionMemoryAdvisor.builder(sessions).build()).build();
+        java.util.function.Consumer<String> submit = text -> client.prompt().user(text)
+                .advisors(a -> a.param(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY, "s"))
+                .stream().content().collectList().block();
+        submit.accept("next");
+        assertEquals(0, summaries.get());
+        assertEquals(1, sent.get());
+        submit.accept("short");
+        assertEquals(1, summaries.get());
+        assertEquals(2, sent.get());
+        assertThrows(RequestBudgetChatModel.Rejected.class, () -> submit.accept(" large".repeat(95)));
+        assertThrows(CancellationException.class, () -> submit.accept("cancel"));
+        StrictSessionWriteTest.blockWrite(root);
+        try (var log = new ExpectedLog()) {
+            assertThrows(IllegalStateException.class, () -> submit.accept("write"));
+            assertEquals(1, log.failures());
+        }
+        assertEquals(4, summaries.get());
+        assertEquals(2, sent.get());
+    }
+
+    @Test
+    void limitsAfterVisionEvenWithoutCompaction(@TempDir Path root) {
+        var sent = new AtomicInteger();
+        ChatModel raw = p -> {
+            sent.incrementAndGet();
+            return new ChatResponse(List.of(new Generation(new AssistantMessage("ok"))));
+        };
+        var registry = new ProviderRegistry(List.of(new FakeProvider("small", "unknown", raw),
+                new FakeProvider("openai", "gpt-5.6-sol", raw)));
+        var runtime = AgentTools.build(registry, root, new RecordingListener());
+        var small = runtime.visionModels().get("small");
+        registry.select("gpt-5.6-sol");
+        small.call(new Prompt("ok", ChatOptions.builder().model("unknown").maxTokens(127999).build()));
+        var large = new Prompt(" one two three", ChatOptions.builder().model("unknown").maxTokens(127999).build());
+        assertThrows(RequestBudgetChatModel.Rejected.class, () -> small.call(large));
+        assertEquals(1, sent.get());
+        runtime.visionModels().get("openai").call(new Prompt(large.getInstructions(),
+                ChatOptions.builder().model("gpt-5.6-sol").maxTokens(127999).build()));
+        assertEquals(2, sent.get());
+    }
+
+    @Test
+    void consecutiveSummariesFollowModelAndRetainToolsAndImage() {
+        List<Prompt> prompts = new ArrayList<>();
+        LlmProvider provider = new LlmProvider() {
+            @Override public String id() { return "fake"; }
+            @Override public boolean available() { return true; }
+            @Override public ChatModel chatModel() {
+                return p -> {
+                    prompts.add(p);
+                    return new ChatResponse(List.of(new Generation(new AssistantMessage("memo-" + prompts.size()))));
+                };
+            }
+            @Override public ChatOptions options(String id) { return ChatOptions.builder().model(id).maxTokens(100).build(); }
+            @Override public List<ModelOption> models() {
+                return List.of(new ModelOption("one", "one", ""), new ModelOption("two", "two", ""));
+            }
+            @Override public String defaultModel() { return "one"; }
+        };
+        var registry = new ProviderRegistry(List.of(provider));
+        var strategy = AgentTools.autoCompaction(OfficialCompaction.auto(2, AgentTools.summaryModel(registry, "sess-1"),
+                new JTokkitTokenCountEstimator()), new RecordingListener());
+        var sessions = DefaultSessionService.builder().sessionRepository(InMemorySessionRepository.builder().build()).build();
+        sessions.create(CreateSessionRequest.builder().id("sess-1").build());
+        sessions.appendEvent(archivedWithReference());
+        sessions.appendEvent(SessionEvent.builder().sessionId("sess-1").message(AssistantMessage.builder().content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("x", "function", "Bash", "arg-marker"))).build()).build());
+        sessions.appendEvent(SessionEvent.builder().sessionId("sess-1").message(ToolResponseMessage.builder()
+                .responses(List.of(new ToolResponseMessage.ToolResponse("x", "Bash", "result-marker"))).build()).build());
+        for (String id : List.of("one", "two")) {
+            registry.select(id);
+            sessions.appendEvent(SessionEvent.builder().sessionId("sess-1").message(new UserMessage(id.repeat(50))).build());
+            var result = sessions.compact("sess-1", r -> true, strategy);
+            assertTrue(result.coveredEventCount() > 0);
+            Prompt prompt = prompts.get(prompts.size() - 1);
+            assertEquals(id, prompt.getOptions().getModel());
+            assertEquals(8192, prompt.getOptions().getMaxTokens());
+            assertTrue(prompt.getInstructions().stream().noneMatch(m -> m instanceof ToolResponseMessage
+                    || m instanceof AssistantMessage a && a.hasToolCalls()));
+            assertTrue(result.summary().stream().anyMatch(m -> m.getText().contains(ARCHIVED_PATH)),
+                    () -> id + result.coveredEvents().stream().map(e -> e.isSynthetic() + ":" + e.getMessage().getText()).toList());
+        }
+        assertEquals(2, prompts.size());
+        assertTrue(prompts.get(0).getContents().contains("arg-marker"));
+        assertTrue(prompts.get(0).getContents().contains("result-marker"));
+        assertTrue(prompts.get(1).getContents().contains("memo-1"));
+    }
 
     /** 一条被归档、含图片引用的用户事件。 */
     private static SessionEvent archivedWithReference() {
@@ -99,7 +258,7 @@ class AgentToolsCompactionWiringTest {
 
         assertManifestPresent(out, summary, ARCHIVED_PATH);
         assertEquals("auto", listener.startedReason, "自动路径仍须经 Notifying 上报，reason=auto");
-        assertEquals(9000, listener.finishedSaved, "上报的 token 账应来自 delegate");
+        assertEquals(-1, listener.finishedSaved, "策略返回时尚未持久化");
     }
 
     @Test

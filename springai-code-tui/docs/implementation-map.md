@@ -22,7 +22,7 @@
 | 斜杠命令 | `CodeTuiView.submitInput` | `COMMANDS` 表 | [5](#5-斜杠命令) |
 | `/diff` 工作树快照 | `CodeTuiView.runDiff` | `ui.GitSnapshot`、`ConversationState.pushRawLines`（`Kind.DIFF` 通道） | [5](#5-斜杠命令) |
 | `/context` | `ui.ContextUsage` | `SessionTokenEstimator`、`TokenUsageAccumulator` | [6.1](#61-context-的数据来源) |
-| 自动压缩 / `/compact` | `PreflightCompactionAdvisor` | `BoundedSummarizationCompactionStrategy` | [6.2](#62-自动压缩与-compact) |
+| 自动压缩 / `/compact` | `PreflightCompactionAdvisor` | `OfficialCompaction` → `WindowCompactionStrategy` | [6.2](#62-自动压缩与-compact) |
 | 会话召回 `conversation_search` | 官方 `SessionRecallTools`（主 agent 工具） | `CodingAgent.submit` 放 `chat_memory_conversation_id` 进 toolContext | [6.2](#62-自动压缩与-compact) / [8.1](#81-内置工具清单) |
 | 会话持久化 / `-c` | `FileSessionRepository` | `SessionEvents`、`ui.HistoryReplay` | [7](#7-会话持久化与恢复) |
 | 会话管理 /resume /fork | `CodeTuiView.openSessionsPanel` | `SessionCatalog`、`CodingAgent.switchContext`、`FileSessionRepository.fork` | [7](#7-会话持久化与恢复) |
@@ -454,33 +454,15 @@ Agent/source mutation          Agent 线程 / 工具线程 / MCP 后台线程改
 
 ### 6.2 自动压缩与 `/compact`
 
-**阈值**（`AgentTools`）：触发线 `max(32k, window × 0.70)`；自动目标预算
-`max(8k, window × 0.55 − 16k)`；手动 `max(8k, window / 4 − 16k)`（16k 是给附件清单预留）。
-三个预算都是 `LongSupplier`，`/model` 切换后下一次压缩立即跟随。
+`AgentTools` 按当前模型配置 `OfficialCompaction`，由 Spring AI 的 `WindowCompactionStrategy` 决定完整轮次边界：
 
-判定口径 `CompleteTokenCountTrigger`：`SessionTokenEstimator.estimateEvents(...) >= threshold`。
+- 自动：`PreflightCompactionAdvisor` 在 `SessionMemoryAdvisor` 加载历史前调用会话服务。官方 `TokenCountTrigger` 计入工具参数与结果，触发线为 `max(32k, window × 0.70)`。`tokenBudget` 取 `max(8k, window × 0.55 − 附件清单预留)` 的一半。`SessionTokenEstimator` 仍独立用于统计。
+- 手动：`CodingAgent.compact()` 显式触发 `lastEvents(20)`，不保证恰好保留 20 条，不发送主请求。两条路径都保全附件引用，只有自动路径包 `NotifyingCompactionStrategy`；持久化成功后才通知成功。
+- `ChatModelSummarizer` 一次发送待归档历史，窗口预算不限制摘要输入大小。无完整轮次可归档时提示无需压缩；空摘要、异常或超限不写边界，不递归分块。自动与手动共享 `SummaryAttemptGuard`，进程内最多记 128 条明确超限的输入指纹，同会话、模型配置和输入命中时跳过重复调用。
+- 触发线不是模型上限。`RequestBudgetChatModel` 对主会话每次完整请求计入工具、媒体和输出预留，超限则停止；首次输入明确被拒时仅在版本与尾事件匹配时撤回，冲突时保留现场并提示改用新会话。
+- 旧边界拆散工具组时，`FileSessionRepository` 从全日志重建活跃视图，只有结果齐全且唯一匹配才补回原调用，不改原日志、不执行工具。记忆加载和压缩共用该视图，无法安全配对时阻止发送与归档，提示新开会话。
 
-| 路径 | 触发 | 策略装饰 |
-| --- | --- | --- |
-| 自动 | `PreflightCompactionAdvisor`（`Flux.defer` 里，位置在 `SessionMemoryAdvisor` **之前**） | `Notifying( MediaReferencePreserving( Bounded ) )` —— Notifying 在最外层，报的是加清单后的净效果 |
-| 手动 | `CodingAgent.compact()` → daemon 线程 → `sessionService.compact(sid, req -> true, manualStrategy)` | `MediaReferencePreserving( Bounded )`，**刻意不包 Notifying**（否则同一次失败上报两遍） |
-
-手动路径自行发 started/finished 事件；`catch Error` 时先清状态再重抛（否则 UI 永卡「压缩中」、
-`isBusy()` 恒真）。
-
-`BoundedSummarizationCompactionStrategy` 的校准模式（生产走这条）：
-
-- `CalibrationState` 按 `"provider:model"` 维护 `Interval(knownGood, goodProven, knownBad)`，
-  进程内共享、**不持久化**、auto/manual 用**同一实例**（`/compact` 学到的容量立即被自动压缩复用）。
-- 分支：已验证安全或中间区 → 乐观全量一次调用；失败先问 `SummarizerOverflow.isOverflow`
-  （遍历 cause chain 匹配 8 个特征串）——**不是超限就落本地兜底，绝不拿网络错误调预算**。
-- 是超限 → `parseWindowTokens` 按**锚定窗口值**的正则解析（Anthropic 那句里的数字是请求量，
-  取错会钉在还会失败的水平）；无数字则减半探测（深度 ≤4）。
-- `knownBad` 短路：**绝不重发注定失败的全量**。
-- 三重安全阀（预算 <16k / 块数 >8 / 深度 >4）任一触发落 `localDigest` 纯本地摘要。
-
-**回写形状**：策略返回官方六参 `CompactionResult(covered=被摘要替代, pinned=∅, preserved=kept,
-summary=[UserMessage("[Earlier conversation summary]"), AssistantMessage(merged)])`，由
+**回写形状**：沿用官方 `CompactionResult` 的归档和保留范围，由
 `DefaultSessionService.compact` 经 `FileSessionRepository.appendEvents(sid, events, expectedVersion)`
 **CAS 追加**一个 `COMPACTION` 边界事件（payload 按 id 列 summary/preserved）+ 两条 synthetic 摘要事件——
 压缩是 **append-only** 的：被覆盖事件原地留在日志里（`EventFilter.all()` 可读），活跃视图

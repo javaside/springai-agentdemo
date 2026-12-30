@@ -21,14 +21,9 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
     static final int ORDER = Ordered.HIGHEST_PRECEDENCE + 999;
 
     private final SessionService sessions;
-    private final CompleteTokenCountTrigger trigger;
+    private final LongSupplier threshold;
+    private final TokenCountEstimator estimator;
     private final CompactionStrategy strategy;
-
-    PreflightCompactionAdvisor(SessionService sessions, long threshold, CompactionStrategy strategy) {
-        this.sessions = sessions;
-        this.trigger = new CompleteTokenCountTrigger(threshold, String::length);
-        this.strategy = strategy;
-    }
 
     /**
      * <b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。
@@ -36,7 +31,8 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
     public PreflightCompactionAdvisor(SessionService sessions, LongSupplier threshold,
                                TokenCountEstimator estimator, CompactionStrategy strategy) {
         this.sessions = sessions;
-        this.trigger = new CompleteTokenCountTrigger(threshold, estimator);
+        this.threshold = threshold;
+        this.estimator = estimator;
         this.strategy = strategy;
     }
 
@@ -49,7 +45,30 @@ public final class PreflightCompactionAdvisor implements StreamAdvisor {
             Object value = request.context().get(SessionMemoryAdvisor.SESSION_ID_CONTEXT_KEY);
             if (value instanceof String sessionId && !sessionId.isBlank()
                     && sessions.findById(sessionId) != null) {
-                sessions.compact(sessionId, trigger, strategy);
+                var trigger = OfficialCompaction.trigger(threshold.getAsLong(), estimator);
+                if (strategy instanceof NotifyingCompactionStrategy notifying) {
+                    var listener = notifying.listener();
+                    // 仅策略已返回时，后续提交异常才需在此补报；策略自身异常已通知。
+                    var returned = new java.util.concurrent.atomic.AtomicBoolean();
+                    org.springframework.ai.session.compaction.CompactionResult result;
+                    try {
+                        result = sessions.compact(sessionId, trigger, input -> {
+                            returned.set(false);
+                            var candidate = notifying.compact(input);
+                            returned.set(true);
+                            return candidate;
+                        });
+                    } catch (RuntimeException | Error e) {
+                        if (returned.get()) listener.onCompactionFailed(String.valueOf(e.getMessage()));
+                        throw e;
+                    }
+                    if (returned.get()) {
+                        if (result.isUnchanged()) listener.onCompactionFailed(OfficialCompaction.unchangedMessage(result));
+                        else listener.onCompactionFinished(result.coveredEventCount(), result.tokensEstimatedSaved());
+                    }
+                } else {
+                    sessions.compact(sessionId, trigger, strategy);
+                }
             }
             return chain.nextStream(request);
         });

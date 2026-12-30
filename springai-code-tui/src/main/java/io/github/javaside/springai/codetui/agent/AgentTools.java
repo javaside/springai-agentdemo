@@ -6,14 +6,16 @@ import io.github.javaside.springai.codetui.agent.llm.LlmProvider;
 import io.github.javaside.springai.codetui.agent.llm.ProviderRegistry;
 import io.github.javaside.springai.codetui.agent.llm.RetryPolicy;
 import io.github.javaside.springai.codetui.agent.llm.RetryReporter;
+import io.github.javaside.springai.codetui.agent.llm.RequestBudgetChatModel;
 import io.github.javaside.springai.codetui.agent.llm.RetryingStreamChatModel;
 import io.github.javaside.springai.codetui.agent.llm.SessionIdStreamGuardAdvisor;
 import io.github.javaside.springai.codetui.agent.llm.StreamRetryConfig;
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskRegistry;
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskTool;
 import io.github.javaside.springai.codetui.agent.background.TaskResultStore;
-import io.github.javaside.springai.codetui.agent.compaction.BoundedSummarizationCompactionStrategy;
-import io.github.javaside.springai.codetui.agent.compaction.CalibrationState;
+import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
+import io.github.javaside.springai.codetui.agent.compaction.SummaryAttemptGuard;
+import org.springframework.ai.chat.prompt.Prompt;
 import io.github.javaside.springai.codetui.agent.compaction.ModelContextWindows;
 import io.github.javaside.springai.codetui.agent.compaction.NotifyingCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.compaction.PreflightCompactionAdvisor;
@@ -72,6 +74,11 @@ import org.springaicommunity.agent.tools.TodoWriteTool.Todos;
 import org.springaicommunity.agent.utils.AgentEnvironment;
 import io.micrometer.observation.ObservationRegistry;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
+import reactor.core.publisher.Flux;
 import org.springframework.ai.chat.client.advisor.ToolCallingAdvisor;
 import org.springframework.ai.session.DefaultSessionService;
 import org.springframework.ai.session.SessionRepository;
@@ -141,19 +148,43 @@ import java.util.List;
  * 只是越界前会停下来问一次。
  */
 public final class AgentTools {
+    // 贴在记忆写入内侧，工具循环可能吞掉 tool_calls 帧，不能只看最终 UI 文本。
+    static final class UserWriteGuard implements StreamAdvisor {
+        @Override public String getName() { return "userWriteGuard"; }
+        @Override public int getOrder() { return org.springframework.core.Ordered.HIGHEST_PRECEDENCE + 1001; }
+        @Override public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
+            if (!(request.context().get(FileSessionRepository.TURN_TOKEN) instanceof CodingAgent.Attempt attempt)) {
+                return chain.nextStream(request);
+            }
+            if (attempt.append != null && attempt.append.receipt() == null) {
+                return Flux.error(new IllegalStateException("无法唯一关联用户输入"));
+            }
+            if (attempt.started) attempt.followUp = true;
+            attempt.started = true;
+            return chain.nextStream(request).doOnNext(response -> attempt.output = true);
+        }
+    }
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AgentTools.class);
 
     private AgentTools() {
     }
 
-    /**
-     * 触发压缩的累计 token 阈值：超过即对更早历史做摘要压缩。
-     * 上下文 1M（输出上限 384K），故把压缩当「偶尔兜底」而非常态税——约 40% 窗口才压，
-     * 多数编码会话跑不到；仍距 1M 留 ~600k 给本轮响应 + 工具输出，避免某轮总量破 1M 报错。
-     * 不变量：须明显 > MAX_EVENTS_TO_KEEP 个事件的 token 量，否则压缩压不到阈值以下、原地空转。可调。
-     */
-    static final int COMPACTION_TOKEN_THRESHOLD = 400_000;
+    private static final SummaryAttemptGuard SUMMARY_ATTEMPTS = new SummaryAttemptGuard();
+
+    static ChatModel summaryModel(ProviderRegistry registry, String sessionId) {
+        // 与 DynamicAuxChatModel 一样保留原生 options，只覆盖摘要输出上限。
+        // 指纹必须取合并后的请求，且不能在 guard 内再次读取可能已切换的模型。
+        return prompt -> {
+            var selection = registry.activeRequestSelection();
+            var provider = selection.provider();
+            String model = selection.modelId();
+            long capacity = MODEL_CONTEXT_WINDOWS.resolve(provider.id(), model);
+            var options = provider.options(model).mutate().maxTokens(prompt.getOptions().getMaxTokens()).build();
+            return SUMMARY_ATTEMPTS.wrap(sessionId, provider.id(), model, capacity, provider.chatModel())
+                    .call(new Prompt(prompt.getInstructions(), options));
+        };
+    }
 
     /** 旧单-client 测试路径的展示回退；生产路径按当前 provider/model 动态解析。 */
     static final long CONTEXT_WINDOW_TOKENS = 1_000_000L;
@@ -161,48 +192,23 @@ public final class AgentTools {
     private static final ModelContextWindows MODEL_CONTEXT_WINDOWS = ModelContextWindows.fromEnvironment();
     private static final double AUTO_COMPACTION_RATIO = 0.70d;
     private static final double COMPACTION_TARGET_RATIO = 0.55d;
-    /** MediaReferencePreserving 在 base 预算完成后最多插入 20 条有界清单；提前留足 token，保证完整装饰链仍低于触发线。 */
-    static final long MEDIA_MANIFEST_TOKEN_RESERVE = 16_000L;
-    /** 摘要请求还含固定 system prompt 与角色封装；user chunk 只使用安全输入预算的一部分。 */
-    private static final long SUMMARY_PROMPT_TOKEN_RESERVE = 4_000L;
-    /** 摘要输出的显式上限（maxTokens=8192 之外的预留量）：乐观全量的成功判据是「输入预算内」，输出由再压缩与本地兜底兜住。 */
-    private static final long SUMMARY_OUTPUT_RESERVE = 8_000L;
-    /** 摘要请求的硬输出上限：无它时部分家的输出可膨胀到输入级，压缩产物反而顶破目标预算。 */
-    private static final int SUMMARY_MAX_OUTPUT_TOKENS = 8192;
+    /** 附件清单在官方窗口切分后才插入，因此提前预留。 */
+    static final long MEDIA_MANIFEST_TOKEN_RESERVE = MediaReferencePreservingCompactionStrategy.MAX_MANIFEST_TOKENS;
 
     static long contextWindow(ProviderRegistry registry) {
-        return modelSnapshot(registry).windowTokens();
+        if (registry == null) return CONTEXT_WINDOW_TOKENS;
+        var selection = registry.activeRequestSelection();
+        return MODEL_CONTEXT_WINDOWS.resolve(selection.provider().id(), selection.modelId());
     }
 
     static long autoCompactionThreshold(ProviderRegistry registry) {
         return Math.max(32_000L, (long) (contextWindow(registry) * AUTO_COMPACTION_RATIO));
     }
 
-    /**
-     * 单次 {@link ProviderRegistry#activeRequestSelection()} 快照派生模型身份与窗口。
-     *
-     * <p><b>为什么必须单快照</b>：校准 key 与输入预算若分两次读注册表，{@code /model} 并发切换可在两读
-     * 之间交错——把「A 家的区间」配「B 家的窗口」，学习与预算双双失真。{@code null} registry 走旧测试
-     * 兜底窗口（行为不变）。
-     */
-    static BoundedSummarizationCompactionStrategy.ModelSnapshot modelSnapshot(ProviderRegistry registry) {
-        if (registry == null) {
-            return new BoundedSummarizationCompactionStrategy.ModelSnapshot(
-                    "test:legacy", CONTEXT_WINDOW_TOKENS, SUMMARY_PROMPT_TOKEN_RESERVE + SUMMARY_OUTPUT_RESERVE);
-        }
-        ProviderRegistry.RequestSelection sel = registry.activeRequestSelection();
-        long window = MODEL_CONTEXT_WINDOWS.resolve(sel.provider().id(), sel.modelId());
-        return new BoundedSummarizationCompactionStrategy.ModelSnapshot(
-                sel.provider().id() + ":" + sel.modelId(), window,
-                SUMMARY_PROMPT_TOKEN_RESERVE + SUMMARY_OUTPUT_RESERVE);
-    }
-
-    /** 压缩时保持逐字原样的最近事件数（约最近 30 轮）；更早的被 LLM 滚动摘要吸收（压缩为销毁式，见类注释）。须 > overlapSize 且其 token 量远低于阈值。可调。 */
+    /** 仅保留 ContextStats 的兼容字段；自动窗口按 token 而非固定事件数切分。 */
     static final int MAX_EVENTS_TO_KEEP = 120;
 
-    /** 手动 /compact 的保留窗口：比自动的 120 激进得多，让「按需缩小上下文」真正生效。可调。
-     *
-     * <p><b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。 */
+    /** 手动窗口按完整轮次对齐，不保证恰好保留 20 条。 */
     public static final int MANUAL_MAX_EVENTS_TO_KEEP = 20;
 
     /**
@@ -754,26 +760,12 @@ public final class AgentTools {
         java.util.function.LongSupplier targetBudget = () ->
                 Math.max(8_000L, (long) (contextWindow.getAsLong() * COMPACTION_TARGET_RATIO)
                         - MEDIA_MANIFEST_TOKEN_RESERVE);
-        java.util.function.LongSupplier manualTargetBudget = () ->
-                Math.max(8_000L, contextWindow.getAsLong() / 4L - MEDIA_MANIFEST_TOKEN_RESERVE);
-
-        // 单一 CalibrationState：auto/manual 两条策略共享——/compact 学到的容量立即被自动压缩复用，反之亦然。
-        CalibrationState calibrationState = new CalibrationState();
-        java.util.function.Supplier<BoundedSummarizationCompactionStrategy.ModelSnapshot> snapshot =
-                () -> modelSnapshot(registry);
-
-        CompactionStrategy autoStrategy = autoCompaction(
-                new BoundedSummarizationCompactionStrategy(targetBudget,
-                        tokenCountEstimator::estimate,
-                        summarizeChunk(auxClient),
-                        snapshot, calibrationState),
-                listener);
-
-        CompactionStrategy manualStrategy = manualCompaction(
-                new BoundedSummarizationCompactionStrategy(manualTargetBudget,
-                        tokenCountEstimator::estimate,
-                        summarizeChunk(auxClient),
-                        snapshot, calibrationState, MANUAL_MAX_EVENTS_TO_KEEP));
+        // /model 切换后窗口预算和辅助模型都必须跟随当前配置，不复用主请求的工具链。
+        CompactionStrategy autoStrategy = autoCompaction(request -> OfficialCompaction
+                .auto(targetBudget.getAsLong(), summaryModel(registry, request.session().id()), tokenCountEstimator)
+                .compact(request), listener);
+        CompactionStrategy manualStrategy = manualCompaction(request -> OfficialCompaction
+                .manual(summaryModel(registry, request.session().id()), tokenCountEstimator).compact(request));
 
         // 官方 2.1.0 的 SessionMemoryAdvisor.Builder 无 defaultUserId（Session 已无 userId 概念），会话归属改由 sessionId 表达。
         SessionMemoryAdvisor memoryAdvisor = SessionMemoryAdvisor.builder(sessionService)
@@ -831,7 +823,7 @@ public final class AgentTools {
             // 视觉兑现的唯一接线点：包在 provider 的 ChatModel 外，位于整条 advisor 链<b>下游</b>，
             // 故兑现结果绝不会回流进会话存储（见 VisionMaterializingChatModel 类注释）。
             // ⚠ 主链 L1 零下发重试插在 provider.chatModel() 与 Vision 之间（spec §3.7 链序，勿挪）：
-            //   最终链 Interjecting(Vision(RetryStream(Usage(IdleTimeout(raw)))))——Usage/IdleTimeout 在
+            //   最终链 Interjecting(Vision(Budget(RetryStream(Usage(IdleTimeout(raw))))))——Usage/IdleTimeout 在
             //   CodeTuiApplication 的 provider 包装层（{@code wrap()}），RetryStream 在其外。
             //   位置论证（spec §3.7）：RetryStream 在 IdleTimeout 外（空闲/首字节超时可重试）、在 Vision 内
             //   （L1 重订阅复用同一已物化 Prompt）、在 Usage 外（provider.chatModel() 是主/子/aux 三路共用
@@ -848,11 +840,17 @@ public final class AgentTools {
             // 工具读图查同一桶，两侧额度口径才一致。
             // 图像规格按 provider 取：长边上限与 token 口径各家不同（见 ImageProfile），统一套用
             // Anthropic 口径会让 DeepSeek 的 token 被高估 3.6 倍、把额度白白吃光。
+            ImageProfile profile = ImageProfile.forProvider(provider.id());
+            // 续轮沿用本 client 的提供方和请求最终选项，不能重读可能已切换的 registry.active()。
+            ChatModel budget = RequestBudgetChatModel.wrap(base,
+                    p -> RequestBudgetChatModel.estimate(p, tokenCountEstimator, profile),
+                    p -> MODEL_CONTEXT_WINDOWS.resolve(provider.id(),
+                            p.getOptions() == null || p.getOptions().getModel() == null
+                                    ? provider.defaultModel() : p.getOptions().getModel()));
             VisionMaterializingChatModel visionModel = VisionMaterializingChatModel.wrap(
-                    base, root,
+                    budget, root,
                     modelId -> provider.capabilities(modelId).supportsImageInput(),
-                    visionBudget,
-                    ImageProfile.forProvider(provider.id()));
+                    visionBudget, profile);
             visionModels.put(provider.id(), visionModel);
             // 插话注入包在<b>最外层</b>：位置必须在整条 advisor 链下游，才拿得到已配平的完整消息表
             // （工具结果落库与「构建下一次 prompt」是同一步，会话存储层看不到这个位置）。
@@ -886,7 +884,7 @@ public final class AgentTools {
                     // memoryAdvisor（会话记忆）+ 空流守卫（order +1001，紧邻 memoryAdvisor 内侧）：修复切 gpt 时
                     // SessionMemoryAdvisor.after() 因模型空流拿不到 session id 而抛 No session ID（见 SessionIdStreamGuardAdvisor）。
                     // 排列顺序不决定执行序（由 getOrder 决定）；守卫在 DeepSeek 上流非空即永不触发、零回归。
-                    .defaultAdvisors(preflightCompaction, memoryAdvisor, new SessionIdStreamGuardAdvisor())
+                    .defaultAdvisors(preflightCompaction, memoryAdvisor, new UserWriteGuard(), new SessionIdStreamGuardAdvisor())
                     .build();
             clients.put(provider.id(), c);
         }
@@ -1377,25 +1375,6 @@ public final class AgentTools {
      */
     static ChatModel auxChatModel(ProviderRegistry registry) {
         return new DynamicAuxChatModel(registry);
-    }
-
-    /**
-     * 压缩摘要的单次 LLM 调用（auto/manual 共用）。
-     *
-     * <p><b>maxTokens=8192</b>：摘要输出若无硬上限，部分家的输出可膨胀到输入级——压缩产物反而顶破
-     * 目标预算，触发线形同虚设。经 {@code DynamicAuxChatModel} 字段级合并后覆盖该家基础值。
-     * system prompt 同步声明输出量级，让上限对模型本身可见（双保险：提示 + 硬截断）。
-     */
-    private static java.util.function.Function<String, String> summarizeChunk(ChatClient auxClient) {
-        return chunk -> auxClient.prompt()
-                .system("Summarize this conversation chunk for continuation. Preserve decisions, constraints, "
-                        + "completed work, pending tasks, errors, commands, and file paths. "
-                        + "Keep the summary under 8000 tokens.")
-                .user(chunk)
-                .options(org.springframework.ai.chat.prompt.ChatOptions.builder()
-                        .maxTokens(SUMMARY_MAX_OUTPUT_TOKENS))
-                .call()
-                .content();
     }
 
     /**
