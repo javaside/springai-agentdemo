@@ -60,13 +60,22 @@ public final class ToolPlanner {
                 reasons.put(name, "子任务明确点名");
                 continue;
             }
-            boolean explicit = rule != Mode.AUTO || entry.service != Mode.AUTO;
-            String reason = rule != Mode.AUTO ? "单工具配置" : explicit ? "服务配置" :
-                    prefs.named.containsKey(name) || prefs.sources.containsKey(entry.origin) ? "加载偏好" : "来源默认";
-            if (rule == Mode.AUTO) rule = entry.service;
-            if (!explicit) {
-                Mode fallback = entry.origin == Origin.BUILTIN ? Mode.DIRECT : Mode.DEFERRED;
-                rule = prefs.named.getOrDefault(name, prefs.sources.getOrDefault(entry.origin, fallback));
+            // 先收窄能力范围，再解析加载偏好。预设允许覆盖 direct/deferred，不能恢复隐藏项。
+            String reason;
+            if (prefs.named.containsKey(name)) {
+                rule = prefs.named.get(name);
+                reason = "预设单工具配置";
+            } else if (prefs.sources.containsKey(entry.origin)) {
+                rule = prefs.sources.get(entry.origin);
+                reason = "预设来源配置";
+            } else if (rule != Mode.AUTO) {
+                reason = "单工具配置";
+            } else if (entry.service != Mode.AUTO) {
+                rule = entry.service;
+                reason = "服务配置";
+            } else {
+                rule = entry.origin == Origin.BUILTIN ? Mode.DIRECT : Mode.DEFERRED;
+                reason = "来源默认";
             }
             if (rule == Mode.DIRECT) direct.add(entry);
             else if (rule == Mode.DEFERRED && search) deferred.add(entry);

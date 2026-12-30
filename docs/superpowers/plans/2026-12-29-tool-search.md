@@ -47,4 +47,4 @@
 
 - [ ] `agent/ToolSearchWireTest.java` 和 `ui/ToolStatusTest.java` 断言 `assertTrue(selectedEmptySearchCost > 0)`、`assertFalse(display.contains(secretMarker))`，比较首包真实名称与工具统计；跑 `ToolSearchWireTest,ToolStatusTest`，观察缺少加载原因。
 - [ ] 在 `agent/session/ToolTurn.java`、`agent/CodingAgent.java`、`ui/CodeTuiView.java` 接入 `/tools`、`/context`，展示规则来源、候选与实发统计。更新模块 `docs/guide/mcp.md` 的省略和显式 direct 迁移说明。复跑同组通过。
-- [ ] 跑 `mvn -pl springai-code-tui -am test`，无失败后提交 `feat: 展示工具决策与派发成本`。推广默认值前固定对照任务、模型和次数；真实模型须获准，未测不推广，保留旧默认并通过显式配置试用。记录任务完成率、误调用、请求数、总输入、缓存、费用及延迟，按设计门槛选择实现。
+- [ ] 跑 `mvn -pl springai-code-tui -am test`，无失败后提交 `feat: 展示工具决策与派发成本`。推广默认值前固定对照任务、模型和次数；真实模型须获准，未测不宣称收益。开发预设不再区分首次启动与显式选择；回归覆盖预设覆盖工具和服务偏好、隐藏与拒绝不可覆盖。记录任务完成率、误调用、请求数、总输入、缓存、费用及延迟，按设计门槛选择实现。

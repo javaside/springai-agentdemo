@@ -83,12 +83,12 @@ context:
 | `skills.enabled`、`subagents.enabled` | 布尔，继承，极简关闭，开发和所有开启 | false 时对应能力、手动与模型入口均关闭 |
 | `skills.include`、`subagents.include` | 精确名称字符串数组，继承 | 根定义省略表示不额外限制；空数组禁用该类能力 |
 | `tools.include`、`tools.exclude` | 完整注册名字符串数组，继承 | 根定义默认不限制、无排除。先取允许交集，再排除；`include: []` 不提供业务工具，也不生成搜索入口 |
-| `tools.exposure.builtin`、`tools.exposure.mcp`、`tools.exposure.extension` | `direct` 或 `deferred`，继承 | 对应来源的加载偏好。极简和开发仅内置直接；所有三类均直接 |
-| `tools.exposure.direct`、`tools.exposure.deferred` | 完整注册名字符串数组，继承 | 点名优先于来源偏好；极简通过 include 限定四项，三份根定义均无单工具加载覆盖。仅影响范围内工具，不授予能力 |
+| `tools.exposure.builtin`、`tools.exposure.mcp`、`tools.exposure.extension` | `direct` 或 `deferred`，继承 | 对应来源的加载偏好。极简和开发不设来源覆盖；所有三类均直接 |
+| `tools.exposure.direct`、`tools.exposure.deferred` | 完整注册名字符串数组，继承 | 点名优先于来源偏好；极简通过 include 限定并点名常驻四项，开发沿用工具默认配置。仅影响范围内工具，不授予能力 |
 
 映射按叶字段合并，数组整项替换，不自动拼接。要在极简上增加两个常驻工具，应给出全部六个名称，而不是只列新增两个。合并后同名同时出现在两种加载列表、重复键、未知字段、null、类型错误均拒绝并定位到文件和字段。暂未注册的动态名称不匹配任何工具，给出诊断，不能把零命中当作无限制。仅接受普通 YAML 数据，不执行标签或脚本。
 
-`tools.include` 缺省时继承父预设的选择。使用显式允许列表且需要搜索时，必须列出 `toolSearchTool` 以及允许发现的目标。调用方传给工具层的是能力范围与偏好，不是全局显式规则；优先级与关闭行为见[工具派发契约](2026-12-29-tool-search-design.md#职责与派发契约)。例如全局明确 `Grep: direct` 可覆盖自定义预设的延迟偏好，但不能恢复极简已排除的 Grep。工具选择不是只读沙箱。
+`tools.include` 缺省时继承父预设的选择。使用显式允许列表且需要搜索时，必须列出 `toolSearchTool` 以及允许发现的目标。调用方传给工具层的是能力范围与偏好，不是全局显式规则；优先级与关闭行为见[工具派发契约](2026-12-29-tool-search-design.md#职责与派发契约)。例如自定义预设明确要求 Grep 按需时，会覆盖全局 `Grep: direct`；若全局隐藏 Grep 则不能恢复。工具选择不是只读沙箱。
 
 ### 来源、信任与重载
 

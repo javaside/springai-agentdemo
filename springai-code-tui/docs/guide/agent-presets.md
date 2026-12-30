@@ -37,10 +37,10 @@ Windows 使用 `bin\code-tui.cmd --preset minimal`。`--preset=all` 也可用。
 | 内置预设 | 默认直接提供的工具 | 环境与记忆 |
 | --- | --- | --- |
 | `minimal` 极简 | 只启用 Read、Write、Edit、Bash；不含搜索入口、技能、子任务或 MCP | 简短环境，不注入 Git 状态，关闭持久记忆和历史召回 |
-| `dev` 开发（默认） | 全部可用内置工具。显式选择后 MCP、扩展工具默认按需 | 完整环境、Git 状态、持久记忆和历史召回 |
-| `all` 所有 | 所有可用工具默认直接提供 | 同开发 |
+| `dev` 开发（默认） | 遵循工具配置。未指定时内置常驻，MCP 和扩展按需 | 完整环境、Git 状态、持久记忆和历史召回 |
+| `all` 所有 | 全部获准工具常驻，即使工具或服务配置为 `deferred` | 同开发 |
 
-**旧配置兼容**：从未选择预设且不存在 `~/.codetui/tools.json` 时，启动显示开发预设，但未指定 `exposure` 的 MCP 仍直接提供。执行 `/preset dev` 后会记住显式选择。明确指定的单工具和服务规则优先，因此 `all` 不会恢复隐藏工具，也不保证完全没有搜索入口。查看[规则优先级](tool-search.md#哪条规则生效)。
+**工具配置给默认值，预设可覆盖加载偏好，但不能绕过禁用、隐藏和权限限制。** 默认进入开发模式、`--preset dev` 和 `/preset dev` 的加载规则相同。例：浏览器服务配置 `deferred`，开发模式下按需，切换到所有后常驻，切回开发又按需；原配置文件不会被改写。查看[规则优先级](tool-search.md#哪条规则生效)。
 
 ## 创建第一份预设
 
@@ -77,6 +77,8 @@ context:
   gitStatus: true
 tools:
   include: [Read, Write, Edit, Bash, Grep, Glob]
+  exposure:
+    direct: [Read, Write, Edit, Bash, Grep, Glob]
 ---
 优先沿用项目现有的 Java 版本和构建工具。
 修改后运行受影响模块的测试，说明验证范围和未验证项。

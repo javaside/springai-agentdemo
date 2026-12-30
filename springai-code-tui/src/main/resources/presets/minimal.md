@@ -9,6 +9,7 @@ skills: {enabled: false}
 subagents: {enabled: false}
 tools:
   include: [Read, Write, Edit, Bash]
-  exposure: {builtin: direct, mcp: deferred, extension: deferred}
+  exposure:
+    direct: [Read, Write, Edit, Bash]
 ---
 优先用最少的上下文完成当前任务。

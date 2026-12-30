@@ -42,14 +42,12 @@ public final class ToolDispatch {
         config.put("CODETUI_TOOL_SEARCH_STRATEGY", settings.strategy());
         discovery = new McpDiscoveryAdvisor.Factory(settings.enabled() ? config : Map.of(), settings.maxResults());
         try (var definition = discovery.open()) { searchTool = definition.emptySearch(); }
-        // 未选择加载策略的旧用户保持原行为，显式使用新配置后按来源默认值解析。
-        defaults = new Preferences(java.nio.file.Files.notExists(file) ? Map.of(Origin.MCP, Mode.DIRECT) : Map.of(), Map.of());
+        defaults = new Preferences(Map.of(), Map.of());
     }
     public Plan resolve(List<ToolCallback> tools, Predicate<String> allowed, boolean named) {
         return resolve(tools, allowed, named, defaults);
     }
     public Plan resolve(List<ToolCallback> tools, Predicate<String> allowed, boolean named, Preferences preferences) {
-        if (preferences.sources().isEmpty() && preferences.named().isEmpty()) preferences = defaults;
         var entries = new ArrayList<Entry>();
         for (var tool : tools) entries.add(new Entry(tool, Origin.BUILTIN, "", Mode.AUTO));
         entries.add(new Entry(new PermissionCallback(new ToolEventCallback(searchTool, listener, null, hooks), engine, listener),

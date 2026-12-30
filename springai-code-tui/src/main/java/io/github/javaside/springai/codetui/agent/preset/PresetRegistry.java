@@ -12,8 +12,6 @@ public final class PresetRegistry {
     private final Map<String,AgentPreset> roots = PresetLoader.roots();
     private Map<String,Definition> definitions;
     private String selected = "dev";
-    private boolean explicit;
-    public synchronized boolean explicitSelection() { return explicit || saved.containsKey("default") || saved.containsKey(projectKey()); }
     private String expected = "内置:dev";
     private final Properties saved = new Properties();
     private Path state() { return home.resolve(".codetui/preset-selection.properties"); }
@@ -102,12 +100,6 @@ public final class PresetRegistry {
         var d = preview(selected);
         if (!expected.equals(identity(d))) throw new IllegalStateException("预设已变化，请用 /preset 重新选择");
         verify(d);
-        if (!explicitSelection()) {
-            var p = d.preset;
-            return new AgentPreset(p.id(),p.name(),p.description(),p.order(),p.instructions(),p.environment(),
-                    p.gitStatus(),p.memory(),p.recall(),p.skills(),p.subagents(),p.tools(),p.exclude(),
-                    new io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.Preferences(Map.of(),Map.of()));
-        }
         return d.preset;
     }
     public synchronized void select(String id, boolean persist) {
@@ -141,7 +133,6 @@ public final class PresetRegistry {
                 saved.putAll(next);
             } catch (IOException ex) { throw new UncheckedIOException(ex); }
         }
-        explicit = true;
         selected = d.preset.id();
         expected = key;
     }

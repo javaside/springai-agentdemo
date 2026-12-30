@@ -44,7 +44,7 @@ class PresetPolicyMatrixTest {
         var scope = new Scope(n -> preset.allows(n) && (!n.equals(SEARCH) || allowed), false);
         var result = plan(List.of(entry, search), scope, new ToolSettings(enabled, "lucene", 5, Map.of(name, rule)), preset.preferences());
         boolean minimal = id.equals("minimal");
-        boolean delayed = rule == Mode.DEFERRED || rule == Mode.AUTO && mcp && id.equals("dev");
+        boolean delayed = id.equals("dev") && (rule == Mode.DEFERRED || rule == Mode.AUTO && mcp);
         boolean excluded = rule == Mode.HIDDEN || minimal && !name.equals("Read")
                 || delayed && (minimal || !allowed || !enabled);
         assertEquals(!minimal && allowed && enabled, result.direct().contains(search));

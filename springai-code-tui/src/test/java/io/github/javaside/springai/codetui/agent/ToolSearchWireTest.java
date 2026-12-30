@@ -156,6 +156,11 @@ class ToolSearchWireTest {
                     assertEquals(List.of("Read"), requests.get(7));
                     assertEquals("ok", runner.run(child, "new", "new", 3L));
                     assertTrue(requests.get(8).contains("Write"));
+                    assertTrue(requests.get(8).contains(NAME), "所有模式应直接提供显式 deferred 服务");
+                    assertTrue(requests.get(8).contains("Grep"), "所有模式应覆盖 tools.json 的单工具偏好");
+                    assertFalse(requests.get(8).contains("mcp__secret__demo"));
+                    assertFalse(agent.toolCosts().stream().anyMatch(c -> c.deferred()));
+                    assertTrue(agent.toolStatus().stream().anyMatch(line -> line.startsWith("常驻") && line.contains(NAME)));
                 } finally { release.countDown(); runner.shutdownBackground(); }
                 agent.presets().select("minimal",false);
                 agent.submit("minimal");
@@ -223,6 +228,12 @@ class ToolSearchWireTest {
             var implicit = Files.writeString(root.resolve("implicit.json"), "{\"mcpServers\":{\"legacy\":{\"command\":\"echo\",\"enabled\":false}}}");
             mcp.reload(McpConfigLoader.loadAll(null, implicit));
             mcp.addConnectedForTest("legacy", List.of(tool("mcp__legacy__ping")));
+            var initial = agent.toolStatus();
+            assertTrue(initial.stream().anyMatch(line -> line.startsWith("按需") && line.contains("mcp__legacy__ping")));
+            assertTrue(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(open)));
+            agent.presets().select("dev",false);
+            assertEquals(initial, agent.toolStatus(), "默认启动与显式开发模式必须一致");
+            agent.presets().select("all",false);
             assertTrue(agent.toolStatus().stream().anyMatch(line -> line.startsWith("常驻") && line.contains("mcp__legacy__ping")));
             assertFalse(McpDiscoveryAdvisor.required(rt.subagentRunner().effectiveTools(open)));
         } finally {

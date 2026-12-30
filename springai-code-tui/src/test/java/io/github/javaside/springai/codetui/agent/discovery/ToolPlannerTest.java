@@ -41,6 +41,19 @@ class ToolPlannerTest {
         assertEquals(List.of(grep), resolve(true,false,true,Map.of()).direct());
         assertEquals(List.of(grep), resolve(true,true,true,Map.of("Grep",Mode.HIDDEN)).excluded());
     }
+    @Test void presetOverridesDefaultsButNeverHiddenOrDenied() {
+        var scope = new Scope(n -> true, false);
+        var mcp = new Entry(grep.callback(), Origin.MCP, "demo", Mode.DIRECT);
+        var settings = new ToolSettings(true, "lucene", 5, Map.of("Grep", Mode.DIRECT));
+        var source = new Preferences(Map.of(Origin.MCP, Mode.DEFERRED), Map.of());
+        assertEquals(List.of(mcp), plan(List.of(mcp,search),scope,settings,source).candidates());
+        var named = new Preferences(Map.of(Origin.MCP, Mode.DIRECT), Map.of("Grep", Mode.DEFERRED));
+        assertEquals(List.of(mcp), plan(List.of(mcp,search),scope,settings,named).candidates());
+        var hidden = new Entry(grep.callback(), Origin.MCP, "demo", Mode.HIDDEN);
+        var direct = new Preferences(Map.of(Origin.MCP, Mode.DIRECT), Map.of());
+        assertEquals(List.of(hidden), plan(List.of(hidden,search),scope,settings,direct).excluded());
+        assertEquals(List.of(mcp), plan(List.of(mcp,search),new Scope(n -> !n.equals("Grep"),false),settings,direct).excluded());
+    }
     @Test void emptyIntersectionIsNotAnUnrestrictedScope() {
         var none = new Scope(n -> false, true);
         var empty = plan(List.of(grep), none, ToolSettings.defaults(), minimal);
