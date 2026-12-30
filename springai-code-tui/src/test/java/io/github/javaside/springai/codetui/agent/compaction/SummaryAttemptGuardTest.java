@@ -5,6 +5,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.session.Session;
 import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.compaction.CompactionRequest;
@@ -60,6 +61,23 @@ class SummaryAttemptGuardTest {
         IntStream.range(0, 128).forEach(i -> assertThrows(RuntimeException.class, () -> model.call(new Prompt("b" + i))));
         assertThrows(RuntimeException.class, () -> model.call(prompt));
         assertEquals(135, calls.get());
+    }
+
+    @Test
+    void providerOptionsAllowRetryOnlyWhenChanged() {
+        var model = guard.wrap("s", "p", "m", 100, limited);
+        for (int i = 0; i < 2; i++) {
+            var options = OpenAiChatOptions.builder().reasoningEffort("low").build();
+            assertThrows(SummaryAttemptGuard.Failure.class, () -> model.call(new Prompt("a", options)));
+        }
+        assertEquals(1, calls.get());
+        var high = OpenAiChatOptions.builder().reasoningEffort("high").build();
+        assertThrows(SummaryAttemptGuard.Failure.class, () -> model.call(new Prompt("a", high)));
+        assertEquals(2, calls.get());
+        var budget = OpenAiChatOptions.builder().reasoningEffort("high")
+                .extraBody(java.util.Map.of("thinking_budget", 1024)).build();
+        assertThrows(SummaryAttemptGuard.Failure.class, () -> model.call(new Prompt("a", budget)));
+        assertEquals(3, calls.get());
     }
 
     @Test
