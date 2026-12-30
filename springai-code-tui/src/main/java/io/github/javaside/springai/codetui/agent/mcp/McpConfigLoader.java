@@ -184,7 +184,7 @@ public final class McpConfigLoader {
 
     private static McpServerConfig.Exposure exposure(JsonNode node) {
         return node.has("exposure") ? McpServerConfig.Exposure.valueOf(
-                node.get("exposure").asString().toUpperCase(java.util.Locale.ROOT)) : McpServerConfig.Exposure.DIRECT;
+                node.get("exposure").asString().toUpperCase(java.util.Locale.ROOT)) : McpServerConfig.Exposure.AUTO;
     }
 
     private static McpServerConfig parseHttp(String name, JsonNode node,

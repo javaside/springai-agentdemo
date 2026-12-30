@@ -68,7 +68,13 @@ public final class ContextUsage {
         if (!strategy.isBlank()) sink.accept("  工具检索：" + strategy);
         reportDefinitions();
         var turn = previous.get();
-        if (turn == null || turn.pool() == 0 && turn.estimated()) return;
+        if (turn == null) return;
+        if (turn.pool() == 0 && turn.estimated()) {
+            if (turn.onDemandTokens() > 0 || turn.searches() > 0)
+                sink.accept(String.format("  上一回合 · 搜索 %,d 次 · 无候选 · 入口累计 %,d token（估算）",
+                        turn.searches(), turn.onDemandTokens()));
+            return;
+        }
         sink.accept(String.format("  上一回合 · 主 Agent 按需工具（%s，%,d 次模型请求）", turn.outcome(), turn.requests()));
         if (turn.pool() > 0) {
             sink.accept(String.format("    工具池 %,d 个 · 搜索 %,d 次 · 命中 %,d 个",

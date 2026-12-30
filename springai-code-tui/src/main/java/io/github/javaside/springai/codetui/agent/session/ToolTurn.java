@@ -71,7 +71,7 @@ public final class ToolTurn {
         var snapshot = costs;
         long current = 0, entry = 0;
         Set<String> visible = new HashSet<>();
-        if (!snapshot.isEmpty() && callbacks != null) for (var cb : callbacks) {
+        if (callbacks != null) for (var cb : callbacks) {
             try {
                 var def = cb.getToolDefinition();
                 if (def.name().equals("toolSearchTool")) entry += estimate(def);

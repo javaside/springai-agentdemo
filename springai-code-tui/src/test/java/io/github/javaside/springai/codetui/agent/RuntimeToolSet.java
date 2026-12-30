@@ -106,7 +106,12 @@ public final class RuntimeToolSet {
      */
     private static List<ToolCallback> assembledTools(Path root) {
         ProviderRegistry registry = new ProviderRegistry(List.of(new DeepSeekProvider("fake-key")));
-        return toolsOf(AgentTools.build(registry, root, new StubListener()).client());
+        return catalog(AgentTools.build(registry, root, new StubListener()));
+    }
+
+    static List<ToolCallback> catalog(AgentTools.AgentRuntime runtime) {
+        if (!toolsOf(runtime.client()).isEmpty()) throw new IllegalStateException("客户端默认工具会绕过派发策略");
+        return runtime.builtinTools();
     }
 
     /**
@@ -118,7 +123,7 @@ public final class RuntimeToolSet {
      */
     public static Map<String, ToolCallback> toolsOf(AgentTools.AgentRuntime runtime) {
         Map<String, ToolCallback> byName = new LinkedHashMap<>();
-        for (ToolCallback c : toolsOf(runtime.client())) {
+        for (ToolCallback c : catalog(runtime)) {
             byName.putIfAbsent(c.getToolDefinition().name(), c);
         }
         return byName;

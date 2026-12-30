@@ -25,7 +25,7 @@ import java.util.*;
 import java.util.function.UnaryOperator;
 
 /** 仅在本次授权快照存在延迟工具时挂载；由官方 Advisor 管理索引指纹、发现和执行循环。 */
-public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
+public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor implements AutoCloseable {
     public static final String SCOPE = McpDiscoveryAdvisor.class.getName() + ".scope";
     private static final String SNAPSHOT = McpDiscoveryAdvisor.class.getName() + ".snapshot";
     private static final int LIMIT = 5;
@@ -33,7 +33,8 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     public static final String POLICY_NAME = "ToolSearch";
     /** 仅在装配与官方初始化之间传递本轮授权清单。它不是可执行的搜索器。 */
     record Deferred(List<ToolCallback> candidates, Map<String, String> owners,
-                    UnaryOperator<ToolCallback> gate, ToolDefinition definition) implements ToolCallback {
+                    UnaryOperator<ToolCallback> gate, ToolDefinition definition,
+                    java.util.function.Predicate<String> valid) implements ToolCallback {
         Deferred { candidates = List.copyOf(candidates); owners = Map.copyOf(owners); }
         public ToolDefinition getToolDefinition() { return definition; }
         public String call(String input) { throw new IllegalStateException("延迟工具必须经官方 Advisor 解析"); }
@@ -41,8 +42,12 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     Deferred deferred(List<ToolCallback> tools, UnaryOperator<ToolCallback> gate) {
         return deferred(tools, Map.of(), gate);
     }
-    Deferred deferred(List<ToolCallback> tools, Map<String, String> owners, UnaryOperator<ToolCallback> gate) {
-        return new Deferred(tools, owners, gate, searchDefinition);
+    public Deferred deferred(List<ToolCallback> tools, Map<String, String> owners, UnaryOperator<ToolCallback> gate) {
+        return new Deferred(tools, owners, gate, searchDefinition, name -> true);
+    }
+    public ToolCallback deferred(List<ToolCallback> tools, Map<String,String> owners, UnaryOperator<ToolCallback> gate,
+                                 java.util.function.Predicate<String> valid) {
+        return new Deferred(tools, owners, gate, searchDefinition, valid);
     }
     public static boolean required(List<ToolCallback> tools) { return tools.stream().anyMatch(Deferred.class::isInstance); }
     private record Snapshot(List<ToolCallback> direct, Deferred search) { }
@@ -52,24 +57,48 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
 
     private McpDiscoveryAdvisor(ToolExecutionEligibilityChecker checker, Names index) {
         super(TurnToolLimitWiring.create(), ToolCallingAdvisor.DEFAULT_ORDER, checker, index,
-                "\nUse toolSearchTool to discover optional MCP tools by service, name or capability. "
-                + "Call a discovered tool by its full name in the next request.", true, LIMIT, true,
+                "\nUse toolSearchTool to discover optional tools by service, name or capability. "
+                + "Call a discovered tool by its full name in the next request.", true, index.maxResults, true,
                 SCOPE, new LruEvictionStrategy(32));
         this.index = index;
-        this.searchDefinition = MethodToolCallbackProvider.builder().toolObjects(new ToolSearchTool(index, LIMIT))
+        this.searchDefinition = MethodToolCallbackProvider.builder().toolObjects(new ToolSearchTool(index, index.maxResults))
                 .build().getToolCallbacks()[0].getToolDefinition();
     }
 
     private static final class Builder extends ToolCallingAdvisor.Builder<Builder> {
+        private final Names names;
+        Builder(SemanticSearch settings) { this(settings, LIMIT); }
+        Builder(SemanticSearch settings, int limit) { names = new Names(settings, limit); }
+        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), names); }
+    }
+    /** 跨回合只共享语义服务状态和冷却时间，不共享 Lucene 索引或授权回调。 */
+    public static final class Factory {
         private final SemanticSearch settings;
-        Builder(SemanticSearch settings) { this.settings = settings; }
-        @Override public McpDiscoveryAdvisor build() { return new McpDiscoveryAdvisor(getToolExecutionEligibilityChecker(), new Names(settings)); }
+        private final int limit;
+        public Factory(Map<String,String> env, int limit) {
+            this.settings = SemanticSearch.from(env);
+            this.limit = limit;
+        }
+        public McpDiscoveryAdvisor open() { return new Builder(settings, limit).build(); }
+        public String status() { return settings.status(); }
+    }
+    public static McpDiscoveryAdvisor create(Map<String,String> env, int limit) {
+        return new Builder(SemanticSearch.from(env), limit).build();
     }
     public static McpDiscoveryAdvisor create() { return create(Map.of()); }
     static McpDiscoveryAdvisor create(Map<String,String> env) { return new Builder(SemanticSearch.from(env)).build(); }
-    public McpDiscoveryAdvisor newDispatch() { return new Builder(index.settings).build(); }
+    public McpDiscoveryAdvisor newDispatch() { return new Builder(index.settings, index.maxResults).build(); }
     public String status() { return index.settings.status(); }
     ToolDefinition definition() { return searchDefinition; }
+    /** 没有候选也提供相同的输入契约；不建立索引、不触发向量请求。 */
+    public ToolCallback emptySearch() {
+        var definition = searchDefinition;
+        return new ToolCallback() {
+            public ToolDefinition getToolDefinition() { return definition; }
+            public String call(String input) { return "[]"; }
+            public String call(String input, org.springframework.ai.chat.model.ToolContext context) { return "[]"; }
+        };
+    }
     public void close() {
         try { index.delegate.close(); }
         catch (java.io.IOException error) {
@@ -87,6 +116,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
     private ChatClientRequest bindOwners(ChatClientRequest request) {
         // 官方索引指纹只有名称和描述。即便复用旧索引，重载配置后服务边界也可能变化。
         var snapshot = (Snapshot) request.context().get(SNAPSHOT);
+        index.valid = snapshot.search().valid();
         index.bind((String) request.context().get(SCOPE), snapshot.search().owners());
         return request;
     }
@@ -134,7 +164,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             if ("toolSearchTool".equals(t.getToolDefinition().name())) {
                 var local = new RenamedToolCallback(t, POLICY_NAME, null);
                 callbacks.add(new RenamedToolCallback(snapshot.search().gate().apply(local), "toolSearchTool", null));
-            } else callbacks.add(t);
+            } else if (snapshot.search().valid().test(t.getToolDefinition().name())) callbacks.add(t);
         });
         return selected.mutate().prompt(original.mutate().chatOptions(options.mutate().toolCallbacks(callbacks).build()).build()).build();
     }
@@ -168,7 +198,9 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             int split = name.lastIndexOf("__");
             return name.startsWith("mcp__") && split > 5 ? name.substring(5, split) : "";
         }
-        Names(SemanticSearch settings) { this.settings = settings; }
+        private final int maxResults;
+        Names(SemanticSearch settings) { this(settings, LIMIT); }
+        Names(SemanticSearch settings, int maxResults) { this.settings = settings; this.maxResults = maxResults; }
         // 小集合内所有工具命中同一个词时得分可能只有 0.166，低于默认阈值 0.25。
         private final LuceneToolIndex delegate = new LuceneToolIndex(0.0f);
         private static ToolReference document(ToolReference ref) {
@@ -196,11 +228,18 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             delegate.indexTools(scope, refs.stream().map(Names::document).toList());
             originals.put(scope, new Catalog(List.copyOf(refs), settings.enabled() ? settings.new Scope() : null, Map.of()));
         }
+        private volatile java.util.function.Predicate<String> valid = name -> true;
         public ToolSearchResponse search(ToolSearchRequest request) {
+            var response = rank(request);
+            var active = response.toolReferences().stream().filter(ref -> valid.test(ref.toolName())).toList();
+            return active.size() == response.toolReferences().size() ? response :
+                    new ToolSearchResponse(active, active.size(), null);
+        }
+        private ToolSearchResponse rank(ToolSearchRequest request) {
             String query = Objects.toString(request.query(), "").strip();
             if (!query.startsWith("mcp__")) query = query.replace('_', ' ');
             if (query.isBlank()) return new ToolSearchResponse(List.of(), 0, null);
-            int limit = request.maxResults() == null ? LIMIT : Math.max(1, Math.min(LIMIT, request.maxResults()));
+            int limit = request.maxResults() == null ? maxResults : Math.max(1, Math.min(maxResults, request.maxResults()));
             var current = originals.get(request.sessionId());
             if (current == null) return new ToolSearchResponse(List.of(), 0, null);
             var catalog = current.refs();
@@ -234,7 +273,7 @@ public final class McpDiscoveryAdvisor extends ToolSearchToolCallingAdvisor {
             }
             var scope = current.vectors();
             if (scope != null && !serviceOnly && ranked.isEmpty()) {
-                candidates = scope.rank(new ToolSearchRequest(request.sessionId(), query, LIMIT, null), catalog, candidates);
+                candidates = scope.rank(new ToolSearchRequest(request.sessionId(), query, limit, null), catalog, candidates);
             }
             for (var ref : candidates) ranked.putIfAbsent(ref.toolName(), ref);
             if (serviceOnly) service.forEach(ranked::putIfAbsent);

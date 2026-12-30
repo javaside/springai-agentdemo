@@ -67,7 +67,7 @@ public final class ToolEventCallback implements ToolCallback {
     public String call(String toolInput, ToolContext toolContext) {
         long turnId = extractTurnId(toolContext);
         String taskId = extractTaskId(toolContext);
-        String name = delegate.getToolDefinition().name();
+        String name = io.github.javaside.springai.codetui.agent.discovery.ToolPlanner.policyName(delegate.getToolDefinition().name());
         listener.onToolStarted(turnId, taskId, name, toolInput);
         // Pre 钩子：权限已在外层放行（ASK 先于 Pre——被拒调用不跑钩子，spec §7 对照）。
         // 拦截呈现为 started→fail（与工具异常路径同构）——「运行中→失败带理由」是诚实呈现，

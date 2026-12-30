@@ -490,7 +490,7 @@ public final class McpRegistry implements UiChangeSource {
         for (var group : authorizedGroups(explicitlySelected)) {
             var filtered = group.tools().stream().filter(t -> allowed.test(t.getToolDefinition().name())).toList();
             if (filtered.isEmpty()) continue;
-            if (explicitlySelected || group.exposure() == McpServerConfig.Exposure.DIRECT) direct.addAll(filtered);
+            if (explicitlySelected || group.exposure().legacyDirect()) direct.addAll(filtered);
             else {
                 deferred.addAll(filtered);
                 filtered.forEach(t -> owners.put(t.getToolDefinition().name(), group.name()));
@@ -544,7 +544,7 @@ public final class McpRegistry implements UiChangeSource {
     public synchronized List<ToolCallback> activeTools() {
         List<ToolCallback> out = new ArrayList<>();
         for (Entry e : entries.values()) {
-            if (e.enabled && e.loaded.config().exposure() == McpServerConfig.Exposure.DIRECT) {
+            if (e.enabled && e.loaded.config().exposure().legacyDirect()) {
                 out.addAll(e.tools);
             }
         }

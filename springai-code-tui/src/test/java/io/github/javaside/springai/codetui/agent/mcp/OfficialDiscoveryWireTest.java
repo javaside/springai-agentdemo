@@ -35,6 +35,35 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 只向回环地址发送请求。服务端不预先隐藏失败：按固定轮次返回工具调用，断言在客户端完成。 */
 class OfficialDiscoveryWireTest {
+    @org.junit.jupiter.api.Test
+    void reconnectWhileAwaitingApprovalExecutesNeitherGeneration(@TempDir Path root) throws Exception {
+        var config = Files.writeString(root.resolve("mcp.json"),
+                "{\"mcpServers\":{\"demo\":{\"command\":\"echo\",\"enabled\":false,\"exposure\":\"direct\"}}}");
+        var listener = new StubListener();
+        var ask = new PermissionRule(TARGET, null, PermissionBehavior.ASK, RuleScope.SESSION);
+        var engine = new PermissionEngine(root, new PermissionConfig(PermissionMode.DEFAULT, List.of(ask)), PermissionMode.DEFAULT);
+        var registry = McpRegistry.initForTest(root, listener, McpConfigLoader.loadAll(null, config), engine);
+        var pending = new java.util.concurrent.CompletableFuture<io.github.javaside.springai.codetui.agent.seam.PermissionRequest>();
+        var oldCalls = new AtomicInteger();
+        var newCalls = new AtomicInteger();
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var old = new PermissionCallback(ToolSearchLoopTest.target(TARGET, oldCalls), engine, (turn, req) -> pending.complete(req));
+            registry.addConnectedForTest("demo", List.of(old));
+            var dispatch = new io.github.javaside.springai.codetui.agent.discovery.ToolDispatch(root, registry, engine, listener, null);
+            var callback = dispatch.callbacks(dispatch.resolve(List.of(), n -> true, false)).stream()
+                    .filter(t -> t.getToolDefinition().name().equals(TARGET)).findFirst().orElseThrow();
+            var call = worker.submit(() -> callback.call("{}"));
+            var approval = pending.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            registry.addConnectedForTest("demo", List.of(ToolSearchLoopTest.target(TARGET, newCalls)));
+            approval.responder().respond(io.github.javaside.springai.codetui.agent.seam.PermissionOutcome.ALLOW_ONCE);
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> call.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("已失效"));
+            assertEquals(0, oldCalls.get());
+            assertEquals(0, newCalls.get());
+        } finally { worker.shutdownNow(); registry.close(); }
+    }
+
     enum Scenario { ALLOW, BACKGROUND_ASK, DENY_SEARCH, BLOCK_SEARCH }
     private static final ObjectMapper JSON = new ObjectMapper();
 
