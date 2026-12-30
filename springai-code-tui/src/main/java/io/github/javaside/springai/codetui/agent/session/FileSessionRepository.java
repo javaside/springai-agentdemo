@@ -161,7 +161,8 @@ public final class FileSessionRepository implements HistoryRewritingRepository {
             List<SessionEvent> newEvents = new ArrayList<>(base.events());
             newEvents.add(event);
             SessionData data = base.withEvents(newEvents);
-            if (event.getMessage() instanceof UserMessage user && user.getMetadata().get(TURN_TOKEN) instanceof String token) {
+            if (event.hasMessage() && event.getMessage() instanceof UserMessage user
+                    && user.getMetadata().get(TURN_TOKEN) instanceof String token) {
                 UserAppend append = tracking.get(token);
                 if (append == null || !id.equals(append.sessionId) || append.receipt != null || append.failed) {
                     if (append != null) append.failed = true;

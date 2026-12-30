@@ -102,9 +102,23 @@ class BoundedSummarizationSplitBoundaryTest {
         assertThrows(CancellationException.class, () -> strategy.compact(request(List.of(user("old"), user("new")))));
     }
 
-    private static final String KEY = "prov:model";
-    private static final long WINDOW = 200_000L;
-    private static final long RESERVE = 12_000L;
+    @Test
+    void oversizedLatestTurnIsPreservedAfterOneSummary() {
+        var events = List.of(user("first"), user("second"), user("x".repeat(20000)),
+                assistantCall("x", "Read"), toolResult("x", "Read"));
+        var calls = new AtomicInteger();
+        var result = OfficialCompaction.auto(2, prompt -> {
+            calls.incrementAndGet();
+            assertTrue(prompt.getContents().contains("first"));
+            assertTrue(prompt.getContents().contains("second"));
+            return answer("summary");
+        }, LENGTH).compact(request(events));
+        assertEquals(1, calls.get());
+        assertEquals(events.subList(0, 2), result.coveredEvents());
+        assertEquals(2, result.coveredEventCount());
+        assertEquals(events.subList(2, 5), result.preservedEvents());
+        assertNoOrphanToolResult(result);
+    }
 
     private static SessionEvent event(Message m) {
         return SessionEvent.builder().sessionId("s").message(m).build();
@@ -141,12 +155,6 @@ class BoundedSummarizationSplitBoundaryTest {
         return CompactionRequest.of(Session.builder().id("s").build(), events);
     }
 
-    private static BoundedSummarizationCompactionStrategy strategy(int maxEventsToKeep) {
-        return new BoundedSummarizationCompactionStrategy(() -> 40_000L, String::length, in -> "summary",
-                () -> new BoundedSummarizationCompactionStrategy.ModelSnapshot(KEY, WINDOW, RESERVE),
-                new CalibrationState(), maxEventsToKeep);
-    }
-
     /** 保留窗口(摘要 2 条之后)必须以 root USER 事件开头,且不含孤儿 tool_result。 */
     private static void assertNoOrphanToolResult(CompactionResult result) {
         // 官方 2.1.0：preservedEvents 即保留窗口本身（合成摘要分离进 summary()），无需再跳过前导 2 条。
@@ -170,51 +178,13 @@ class BoundedSummarizationSplitBoundaryTest {
     }
 
     @Test
-    void naiveCutLandsOnToolResult_snapsBackToUserTurnStart() {
-        // 每回合 1 步 = 3 事件(USER, assistantCall, toolResult)。4 回合 = 12 事件。
-        // maxEventsToKeep=4 → 朴素切点 = 12-4 = 8,index 8 是 turn-3 的 toolResult(回合中间)。
-        // 未修复:isRootEvent() 恒 true,回退空操作,切点停在 8 → 保留窗口以孤儿 toolResult 开头。
+    void manualCutOnToolResultKeepsWholeTurns() {
         List<SessionEvent> events = new ArrayList<>();
-        for (int t = 0; t < 4; t++) appendTurn(events, t, 1);
-
-        CompactionResult result = strategy(4).compact(request(events));
-
+        for (int t = 0; t < 8; t++) appendTurn(events, t, 1);
+        events.add(user("end"));
+        // 25 - 20 = 5，原始切点恰是第二轮工具结果。
+        var result = OfficialCompaction.manual(p -> answer("summary"), LENGTH).compact(request(events));
+        assertEquals(events.subList(6, 25), result.preservedEvents());
         assertNoOrphanToolResult(result);
-    }
-
-    @Test
-    void naiveCutLandsOnAssistantToolCall_snapsBackToUserTurnStart() {
-        // 朴素切点落在 assistant tool_use 上(其 tool_result 被留下,但 tool_use 若被归档也会孤儿)。
-        // 构造:每回合 2 步。3 回合 = 3*(1+4) = 15 事件。maxEventsToKeep=5 → 切点=10。
-        // index 10 处于 turn-2 内部,回退必须一路退到 turn-2 的 USER(index 10 恰好或更早)。
-        List<SessionEvent> events = new ArrayList<>();
-        for (int t = 0; t < 3; t++) appendTurn(events, t, 2);
-
-        CompactionResult result = strategy(5).compact(request(events));
-
-        assertNoOrphanToolResult(result);
-    }
-
-    @Test
-    void tokenBudgetPath_alsoSnapsToUserTurnStart() {
-        // 不设 maxEventsToKeep(=0),走 token 预算分支(newestSuffixStart)。
-        // 大量小回合,让保留预算切在某个回合中间,验证同样回退到 USER。
-        List<SessionEvent> events = new ArrayList<>();
-        for (int t = 0; t < 30; t++) appendTurn(events, t, 1);
-
-        BoundedSummarizationCompactionStrategy s = new BoundedSummarizationCompactionStrategy(
-                () -> 40_000L, in -> 500, in -> "summary",   // 每事件估 500,预算切在中途
-                () -> new BoundedSummarizationCompactionStrategy.ModelSnapshot(KEY, WINDOW, RESERVE),
-                new CalibrationState());
-
-        CompactionResult result = s.compact(request(events));
-
-        // 官方 2.1.0：preservedEvents 即保留窗口，无前导摘要事件可跳。
-        List<SessionEvent> kept = result.preservedEvents();
-        if (!kept.isEmpty()) {
-            assertEquals(MessageType.USER, kept.get(0).getMessageType(),
-                    "token 预算分支也必须从用户回合起点切开");
-            assertNoOrphanToolResult(result);
-        }
     }
 }

@@ -66,6 +66,15 @@ import io.github.javaside.springai.codetui.agent.seam.AskRequest;
  */
 class AgentToolsCompactionWiringTest {
 
+    @Test
+    void noLegacyStrategy() {
+        for (String name : List.of("BoundedSummarizationCompactionStrategy", "CalibrationState",
+                "CompleteTokenCountTrigger")) {
+            String fqn = OfficialCompaction.class.getPackageName() + "." + name;
+            assertThrows(ClassNotFoundException.class, () -> Class.forName(fqn), fqn);
+        }
+    }
+
     private static final String ARCHIVED_PATH = ".codetui/artifacts/b7e2f1a0cafebabe.png";
 
     private record FakeProvider(String id, String defaultModel, ChatModel chatModel) implements LlmProvider {

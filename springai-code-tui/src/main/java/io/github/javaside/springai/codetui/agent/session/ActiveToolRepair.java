@@ -43,7 +43,11 @@ final class ActiveToolRepair {
             }
             repaired.add(event);
         }
-        if (!pending.isEmpty()) throw unsafe();
+        // 工具续轮加载记忆时，最新调用已落盘，结果仍在本次请求中。仅放行边界后
+        // 原日志末尾的在途调用；部分结果、跨边界残组仍拒绝，完整请求另由主模型入口校验。
+        if (!pending.isEmpty() && (boundary == log.size() - 1
+                || repaired.get(repaired.size() - 1) != log.get(log.size() - 1)
+                || !log.get(log.size() - 1).hasToolCalls())) throw unsafe();
         return List.copyOf(repaired);
     }
 

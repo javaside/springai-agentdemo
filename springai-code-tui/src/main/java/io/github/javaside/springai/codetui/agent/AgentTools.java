@@ -13,7 +13,6 @@ import io.github.javaside.springai.codetui.agent.llm.StreamRetryConfig;
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskRegistry;
 import io.github.javaside.springai.codetui.agent.background.BackgroundTaskTool;
 import io.github.javaside.springai.codetui.agent.background.TaskResultStore;
-import io.github.javaside.springai.codetui.agent.compaction.BoundedSummarizationCompactionStrategy;
 import io.github.javaside.springai.codetui.agent.compaction.OfficialCompaction;
 import io.github.javaside.springai.codetui.agent.compaction.SummaryAttemptGuard;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -171,14 +170,6 @@ public final class AgentTools {
     private AgentTools() {
     }
 
-    /**
-     * 触发压缩的累计 token 阈值：超过即对更早历史做摘要压缩。
-     * 上下文 1M（输出上限 384K），故把压缩当「偶尔兜底」而非常态税——约 40% 窗口才压，
-     * 多数编码会话跑不到；仍距 1M 留 ~600k 给本轮响应 + 工具输出，避免某轮总量破 1M 报错。
-     * 不变量：须明显 > MAX_EVENTS_TO_KEEP 个事件的 token 量，否则压缩压不到阈值以下、原地空转。可调。
-     */
-    static final int COMPACTION_TOKEN_THRESHOLD = 400_000;
-
     private static final SummaryAttemptGuard SUMMARY_ATTEMPTS = new SummaryAttemptGuard();
 
     static ChatModel summaryModel(ProviderRegistry registry, String sessionId) {
@@ -201,46 +192,23 @@ public final class AgentTools {
     private static final ModelContextWindows MODEL_CONTEXT_WINDOWS = ModelContextWindows.fromEnvironment();
     private static final double AUTO_COMPACTION_RATIO = 0.70d;
     private static final double COMPACTION_TARGET_RATIO = 0.55d;
-    /** MediaReferencePreserving 在 base 预算完成后最多插入 20 条有界清单；提前留足 token，保证完整装饰链仍低于触发线。 */
+    /** 附件清单在官方窗口切分后才插入，因此提前预留。 */
     static final long MEDIA_MANIFEST_TOKEN_RESERVE = MediaReferencePreservingCompactionStrategy.MAX_MANIFEST_TOKENS;
-    /** 摘要请求还含固定 system prompt 与角色封装；user chunk 只使用安全输入预算的一部分。 */
-    private static final long SUMMARY_PROMPT_TOKEN_RESERVE = 4_000L;
-    /** 摘要输出的显式上限（maxTokens=8192 之外的预留量）：乐观全量的成功判据是「输入预算内」，输出由再压缩与本地兜底兜住。 */
-    private static final long SUMMARY_OUTPUT_RESERVE = 8_000L;
 
     static long contextWindow(ProviderRegistry registry) {
-        return modelSnapshot(registry).windowTokens();
+        if (registry == null) return CONTEXT_WINDOW_TOKENS;
+        var selection = registry.activeRequestSelection();
+        return MODEL_CONTEXT_WINDOWS.resolve(selection.provider().id(), selection.modelId());
     }
 
     static long autoCompactionThreshold(ProviderRegistry registry) {
         return Math.max(32_000L, (long) (contextWindow(registry) * AUTO_COMPACTION_RATIO));
     }
 
-    /**
-     * 单次 {@link ProviderRegistry#activeRequestSelection()} 快照派生模型身份与窗口。
-     *
-     * <p><b>为什么必须单快照</b>：校准 key 与输入预算若分两次读注册表，{@code /model} 并发切换可在两读
-     * 之间交错——把「A 家的区间」配「B 家的窗口」，学习与预算双双失真。{@code null} registry 走旧测试
-     * 兜底窗口（行为不变）。
-     */
-    static BoundedSummarizationCompactionStrategy.ModelSnapshot modelSnapshot(ProviderRegistry registry) {
-        if (registry == null) {
-            return new BoundedSummarizationCompactionStrategy.ModelSnapshot(
-                    "test:legacy", CONTEXT_WINDOW_TOKENS, SUMMARY_PROMPT_TOKEN_RESERVE + SUMMARY_OUTPUT_RESERVE);
-        }
-        ProviderRegistry.RequestSelection sel = registry.activeRequestSelection();
-        long window = MODEL_CONTEXT_WINDOWS.resolve(sel.provider().id(), sel.modelId());
-        return new BoundedSummarizationCompactionStrategy.ModelSnapshot(
-                sel.provider().id() + ":" + sel.modelId(), window,
-                SUMMARY_PROMPT_TOKEN_RESERVE + SUMMARY_OUTPUT_RESERVE);
-    }
-
-    /** 压缩时保持逐字原样的最近事件数（约最近 30 轮）；更早的被 LLM 滚动摘要吸收（压缩为销毁式，见类注释）。须 > overlapSize 且其 token 量远低于阈值。可调。 */
+    /** 仅保留 ContextStats 的兼容字段；自动窗口按 token 而非固定事件数切分。 */
     static final int MAX_EVENTS_TO_KEEP = 120;
 
-    /** 手动 /compact 的保留窗口：比自动的 120 激进得多，让「按需缩小上下文」真正生效。可调。
-     *
-     * <p><b>内部类型</b>：升 public 仅为跨包装配，勿在 agent 包外依赖。 */
+    /** 手动窗口按完整轮次对齐，不保证恰好保留 20 条。 */
     public static final int MANUAL_MAX_EVENTS_TO_KEEP = 20;
 
     /**
