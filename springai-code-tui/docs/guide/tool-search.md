@@ -128,5 +128,5 @@ CODETUI_EMBEDDING_FALLBACK=lucene
 | 看不到搜索入口 | 用 `/tools` 核对 `toolSearchTool` 是否选中，再查隐藏规则、搜索开关、权限和子任务范围。候选数量不决定入口是否出现 |
 | 工具存在却搜不到 | 确认不是常驻或隐藏，检查预设是否关闭了对应能力，改用完整注册名 |
 | 修改后没变化 | `tools.json` 和 `config.env` 要重启；服务和预设定义改动用 `/reload`。检查 JSON 是否覆盖了环境策略 |
-| 切换 `all` 后仍有搜索入口 | 正常。`all` 包含该内置工具；不需要时用 `tools.exclude: [toolSearchTool]` 定义自己的预设 |
-| 需要恢复直供 | 去掉明确的延迟规则，重启后选 `/preset all`。不要用关闭权限检查的方式解决加载问题 |
+| 切换 `all` 后仍有搜索入口 | 正常。`all` 包含该内置工具；不需要时在自定义预设的 `tools` 下设置 `exclude: [toolSearchTool]` |
+| 需要恢复直供 | 空闲时执行 `/preset all`，无需删除延迟规则或重启。切回 `/preset dev` 后恢复工具原有偏好，权限限制始终有效 |

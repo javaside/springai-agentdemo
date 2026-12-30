@@ -173,7 +173,8 @@ Agent 需要 UI。JLine 3 的 `TerminalBasics` 是一个单文件示例，按 `T
 | 工具调用（第 2 步） | 文件读写、Shell、Grep/Glob、联网搜索（需另配搜索 Key）、网页抓取 |
 | 多步 Agent（第 2 步） | 自动规划并连续调用工具完成编码任务 |
 | 对话记忆 / 会话记忆（第 2 步） | 会话示例里的内存仓库换成文件仓库，窗口压缩换成按 token 预算触发的摘要压缩（接入 Advisor 链），另有跨会话长期记忆与 `AGENTS.md` 项目指令，详见模块 README |
-| 工具发现与向量检索（第 1、2 步） | 从 `ToolSearchDemo` 的 Regex 示例到 [code-tui 的工具检索](springai-code-tui/docs/guide/mcp.md)：Spring AI 官方 Advisor 按需提供工具，默认本地 Lucene，可选向量或混合检索 |
+| Agent 装配（第 2 步） | 用 [Agent 预设](springai-code-tui/docs/guide/agent-presets.md) 切换极简、开发、所有三种工作方式，或用 Markdown 自定义角色、上下文、记忆和工具范围 |
+| 工具发现与向量检索（第 1、2 步） | 从 `ToolSearchDemo` 到[通用工具搜索](springai-code-tui/docs/guide/tool-search.md)：内置与 MCP 工具均可按需发现。默认本地 Lucene，可选向量或混合检索；`/tools` 查看加载原因，`/context` 对照工具定义成本 |
 | MCP（第 3 步） | 本地 stdio + 远程 Streamable HTTP。`/mcp` 启停服务，`/reload` 重载 `mcp.json`；`/context` 查看工具定义成本与检索状态 |
 | 终端基础（第 4 步）+ TUI 框架（第 5 步） | 单栏对话式 TUI：流式输出、计划面板、任务面板、状态栏（TamboUI 行内模式 + Toolkit DSL） |
 

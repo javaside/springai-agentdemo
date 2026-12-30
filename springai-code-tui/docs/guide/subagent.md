@@ -2,7 +2,15 @@
 
 > 本页讲**实现**：子 agent 是什么、三种执行模式怎么跑、结果怎么回到模型、取消怎么落地。
 > 面向使用者的说明在 README「子 agent」章节与 [background-agent.md](background-agent.md)；
-> 实现索引见 [implementation-map.md §12-13](../implementation-map.md)。
+> 源码仓库中的实现索引：`springai-code-tui/docs/implementation-map.md` 第 12、13 节（不随运行包分发）。
+
+## 预设和子 Agent 怎么选
+
+想让当前助手持续以审查者身份对话，用 [Agent 预设](agent-presets.md)。想让开发助手把一次审查交给独立上下文，再继续处理结果，用子 Agent。`presets/*.md` 和 `agents/*.md` 是两种不同的定义，不能互相替代。
+
+- 委派前先看 `/tools` 是否提供 `Task` 或 `ParallelTasks`，再看预设的 `subagents.enabled`、`subagents.include`。极简预设默认不开放委派。
+- 子任务的工具范围受父预设、子任务允许和拒绝列表、工具启用状态以及权限共同限制。父预设只允许 Read、Task，子任务只允许 Write 时，交集为空，不会回退到全部工具。明确点名的获准工具直接提供，见[加载优先级](tool-search.md#哪条规则生效)。
+- 后台任务入队时保留预设和工具上限。排队期间切到 `all` 或接入新服务，不会给旧任务追加工具；权限撤销和服务失效仍然生效。
 
 ---
 
@@ -83,7 +91,7 @@ You are a codebase exploration specialist...                ← systemPrompt 正
   「跳过 N 个坏文件」，其余定义与内置四件照常可用。
 - **`/reload` 即时生效**：`Task` / `ParallelTasks` 挂的是实例恒定的热重载代理
   （`ReloadableSubagentTool`，由 `SubagentReloader` 单次装载喂双代理，实现见
-  [implementation-map.md §12](../implementation-map.md)）——改完文件敲 `/reload`，
+  源码仓库 `springai-code-tui/docs/implementation-map.md` 第 12 节）——改完文件后在空闲时执行 `/reload`，
   下一次委派模型就看到新 roster，无需重启。
 - **`/agents` 随时可看当前名单**：把全部可用子 agent（内置 + 六层自定义，含同名
   覆盖后的胜者——标签跟随胜者所在层）打进对话区，一行一个：名字 + 工具范围
